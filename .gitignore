@@ -1,0 +1,14 @@
+# Build output
+build/
+cmake-build-*/
+
+# Editor and system files
+.vscode/
+.idea/
+.DS_Store
+
+# Videos stay on your machine
+*.mp4
+*.mov
+*.mkv
+*.m4a
