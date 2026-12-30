@@ -1,13 +1,16 @@
 #include "engine/clean.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <string>
 #include <vector>
 
 #include "engine/end_card.h"
 #include "engine/frames.h"
+#include "engine/healer.h"
 #include "engine/process.h"
 #include "engine/video_info.h"
 #include "engine/watermark.h"
@@ -60,11 +63,50 @@ bool saveTrimmed(const fs::path& input, const fs::path& output, const VideoInfo&
     return run(command).exitCode == 0;
 }
 
+// The end card is the last frame, frozen and darkened, without the watermark in
+// the corner. Brightened again, it shows what the watermark hid in that frame.
+// Returns nothing if it does not match the last frame.
+std::vector<uint8_t> lastFrameFromEndCard(const FrameSource& source, const EndCard& card,
+                                          const std::vector<uint8_t>& lastFrame, const Box& middle) {
+    const std::vector<float> dark = source.averageBetween(card.start + 0.3, card.start + 1.3);
+    if (dark.size() != lastFrame.size()) return {};
+    const size_t full = size_t(source.width) * source.height;
+    const auto black = [&](size_t i) { return i < full ? 16.0f : 128.0f; };
+
+    // How dark it was made, for brightness and for colour.
+    double match[2] = {0, 0}, size[2] = {0, 0};
+    for (size_t i = 0; i < full; i += 7) {
+        const int x = int(i % size_t(source.width)), y = int(i / size_t(source.width));
+        if (x >= middle.x && x < middle.x + middle.width && y >= middle.y && y < middle.y + middle.height) continue;
+        const double before = lastFrame[i] - 16.0;
+        match[0] += before * (dark[i] - 16);
+        size[0] += before * before;
+    }
+    for (size_t i = full; i < dark.size(); i += 3) {
+        const double before = lastFrame[i] - 128.0;
+        match[1] += before * (dark[i] - 128);
+        size[1] += before * before;
+    }
+    const double light = size[0] > 0 ? match[0] / size[0] : 0;
+    double colour = size[1] > 0 ? match[1] / size[1] : 0;
+    if (light < 0.15 || light > 0.5) return {};
+    if (colour < 0.15 || colour > 0.5) colour = light;
+
+    std::vector<uint8_t> bright(dark.size());
+    double wrong = 0;
+    for (size_t i = 0; i < dark.size(); ++i) {
+        const double value = (dark[i] - black(i)) / (i < full ? light : colour) + black(i);
+        bright[i] = uint8_t(std::clamp(std::lround(value), 0L, 255L));
+        if (i < full) wrong += std::min(40, std::abs(int(bright[i]) - int(lastFrame[i])));
+    }
+    return wrong / full < 8 ? bright : std::vector<uint8_t>();
+}
+
 // Saves the frames we keep with the watermark filled in. One ffmpeg reads the
 // original, we change each frame, and a second ffmpeg saves the result
 // together with the original sound.
 bool saveWithoutWatermark(const FrameSource& source, const fs::path& output, const VideoInfo& info,
-                          const Watermark& watermark, double cutAt) {
+                          const Watermark& watermark, double cutAt, const std::optional<EndCard>& card) {
     Command command = {"ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p",
                        "-s", std::to_string(source.width) + "x" + std::to_string(source.height),
                        "-r", std::to_string(source.frameRate), "-itsoffset", std::to_string(source.startTime), "-i", "-",
@@ -80,14 +122,33 @@ bool saveWithoutWatermark(const FrameSource& source, const fs::path& output, con
 
     Stream reader(source.readCommand("yuv420p"), Stream::Direction::FromProgram);
     Stream writer(command, Stream::Direction::ToProgram);
-    std::vector<uint8_t> frame(size_t(source.width) * source.height * 3 / 2);
-    std::vector<uint8_t> before;
-    size_t saved = 0;
-    while (reader.read(frame.data(), frame.size()) == frame.size()) {
-        removeWatermark(watermark, saved, frame.data(), source.width, source.height, before);
-        if (!writer.write(frame.data(), frame.size())) break;
-        ++saved;
+    const size_t frameSize = size_t(source.width) * source.height * 3 / 2;
+    std::vector<uint8_t> frame(frameSize), finished, before;
+    Healer healer(source.width, source.height);
+    size_t number = 0, saved = 0;
+    bool listening = true;
+    const auto saveFinished = [&](bool noMoreFrames) {
+        while (listening && healer.take(finished, noMoreFrames)) {
+            listening = writer.write(finished.data(), finished.size());
+            if (listening) ++saved;
+        }
+    };
+    std::vector<uint8_t> incoming(frameSize);
+    while (listening && reader.read(incoming.data(), frameSize) == frameSize) {
+        frame.swap(incoming);
+        const std::vector<Mask> guesses =
+            removeWatermark(watermark, number++, frame.data(), source.width, source.height, before);
+        healer.add(frame, guesses);
+        saveFinished(false);
     }
+    if (card && listening && number > 0) {
+        // The end card's own logo and handle are in the middle.
+        const int half = source.width / 6;
+        const Box middle = {0, source.height / 2 - half, source.width, 2 * half};
+        std::vector<uint8_t> ending = lastFrameFromEndCard(source, *card, frame, middle);
+        if (!ending.empty()) healer.addSource(std::move(ending), middle);
+    }
+    saveFinished(true);
     const bool readAll = reader.finish() == 0;
     const bool wroteAll = writer.finish() == 0;
     return readAll && wroteAll && saved == watermark.spotAtFrame.size();
@@ -137,10 +198,11 @@ CleanResult cleanReel(const fs::path& input, const CleanOptions& options) {
     CleanResult result;
     const double end = times.back() + (info.frameRate > 0 ? 1 / info.frameRate : 1 / 30.0);
     double cutAt = end;
+    std::optional<EndCard> card;
     if (options.secondsToCut) {
         cutAt = end - *options.secondsToCut;
         result.secondsCut = *options.secondsToCut;
-    } else if (const std::optional<EndCard> card = findEndCard(input, info)) {
+    } else if ((card = findEndCard(input, info))) {
         cutAt = card->start;
         result.secondsCut = card->length;
     }
@@ -162,7 +224,7 @@ CleanResult cleanReel(const fs::path& input, const CleanOptions& options) {
     result.output = options.output ? *options.output : freeOutputName(input);
     const bool copy = !watermark && canCopyExactly(info, framesToKeep, cutAt);
     saveSafely(result.output, [&](const fs::path& file) {
-        return watermark ? saveWithoutWatermark(source, file, info, *watermark, cutAt)
+        return watermark ? saveWithoutWatermark(source, file, info, *watermark, cutAt, card)
                          : saveTrimmed(input, file, info, framesToKeep, cutAt, copy);
     });
     result.watermarkRemoved = watermark.has_value();

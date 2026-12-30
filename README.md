@@ -60,7 +60,7 @@ ctest --test-dir build --output-on-failure --parallel 3
 
 ## Honest limits
 
-A simple editor for reels, not a professional studio. The watermark is partly see-through, so StoryLab works out most of the picture behind it. Under the solid parts of the letters nothing is left to recover, so those thin lines are filled in from the picture beside them. On plain areas the watermark disappears. On a very busy picture a faint trace can remain.
+A simple editor for reels, not a professional studio. StoryLab brings back what the watermark hid by looking at nearby frames, where the picture has moved and the hidden part can be seen. If nothing moves, or two things move differently, it has to fill in thin lines from the picture beside them, and a faint trace can remain.
 
 ## Personal use
 

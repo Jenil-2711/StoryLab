@@ -236,6 +236,21 @@ void testRemovesWatermark(const fs::path& folder) {
     check(!cleanReel(marked, keep).cleaned, "--keep-watermark leaves it alone");
 }
 
+// When the picture moves behind the watermark, what is hidden now can be seen a
+// moment earlier or later, so it should come back almost exactly. The picture
+// here is a single detailed one that scrolls past.
+void testBringsBackHiddenPicture(const fs::path& folder) {
+    makeMarkedClips(folder, "mandelbrot=s=540x1500:r=30:start_scale=0.8:end_scale=0.8:maxiter=300,trim=end_frame=1,"
+                    "noise=c0s=70:c0_seed=7,gblur=sigma=1.5,lutyuv=y=val*0.6,loop=-1:1,setpts=N/30/TB,crop=540:960:0:n*3", "12");
+    const CleanResult result = cleanReel(folder / "marked.mp4", {});
+    check(result.watermarkRemoved, "watermark removed from a moving picture");
+    for (const std::string area : {"130:90:385:220", "130:80:55:625"}) {
+        const double before = difference(folder / "plain.mp4", folder / "marked.mp4", area);
+        const double after = difference(folder / "plain.mp4", result.output, area);
+        check(after < before / 6, "hidden picture brought back: " + std::to_string(before) + " to " + std::to_string(after));
+    }
+}
+
 // On black, even a very faint leftover shows once the screen is bright enough.
 void testLeavesNoGhost(const fs::path& folder) {
     makeMarkedClips(folder, "color=black:s=540x960:r=30:d=5", "28");
@@ -312,6 +327,7 @@ int main(int argc, char** argv) {
         {"leaves-other-reels-alone", testLeavesOtherReelsAlone},
         {"frames-out-of-order", testFramesStoredOutOfOrder},
         {"removes-watermark", testRemovesWatermark},
+        {"brings-back-hidden-picture", testBringsBackHiddenPicture},
         {"leaves-no-ghost", testLeavesNoGhost},
         {"never-overwrites", testNeverOverwrites},
         {"clear-errors", testClearErrors},

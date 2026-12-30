@@ -26,6 +26,10 @@ struct FrameSource {
     // Starts reading. "gray" gives one byte per pixel, "yuv420p" gives full
     // brightness followed by two quarter-size colour planes.
     std::vector<std::string> readCommand(const std::string& pixelFormat) const;
+
+    // The average of the yuv420p frames between two moments. Averaging frames
+    // that show the same picture removes noise. Empty if there are none.
+    std::vector<float> averageBetween(double from, double to) const;
 };
 
 }  // namespace storylab

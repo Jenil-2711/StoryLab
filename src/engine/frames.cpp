@@ -49,4 +49,21 @@ std::vector<std::string> FrameSource::readCommand(const std::string& pixelFormat
     return command;
 }
 
+std::vector<float> FrameSource::averageBetween(double from, double to) const {
+    const size_t size = size_t(width) * height * 3 / 2;
+    std::vector<float> total(size);
+    std::vector<unsigned char> frame(size);
+    int count = 0;
+    Stream video({"ffmpeg", "-v", "error", "-ss", std::to_string(from), "-i", ffmpegPath(file), "-map", "0:V:0", "-t",
+                  std::to_string(to - from), "-vf", "crop=trunc(iw/2)*2:trunc(ih/2)*2", "-pix_fmt", "yuv420p", "-f",
+                  "rawvideo", "-"},
+                 Stream::Direction::FromProgram);
+    for (; video.read(frame.data(), size) == size; ++count) {
+        for (size_t i = 0; i < size; ++i) total[i] += frame[i];
+    }
+    if (count == 0) return {};
+    for (float& value : total) value /= float(count);
+    return total;
+}
+
 }  // namespace storylab

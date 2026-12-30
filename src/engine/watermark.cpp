@@ -948,9 +948,9 @@ void uncover(uint8_t* plane, int width, const Box& box, const std::vector<float>
 // too faint to notice on a dim screen but visible on a bright one. So those
 // areas are given the plain colour of the picture around them.
 //
-// This is decided for small tiles, and blended between them.
-void smoothPlainAreas(uint8_t* plane, int width, const Box& box, const std::vector<float>& fullThrough, int tile,
-                      double unit) {
+// This is decided for small tiles, and blended between them. Returns which pixels were settled this way.
+std::vector<uint8_t> smoothPlainAreas(uint8_t* plane, int width, const Box& box, const std::vector<float>& fullThrough,
+                                      int tile, double unit) {
     const int across = (box.width + tile - 1) / tile, down = (box.height + tile - 1) / tile;
     const auto value = [&](int x, int y) -> uint8_t& { return plane[size_t(box.y + y) * width + box.x + x]; };
     const auto open = [&](int x, int y) { return fullThrough[size_t(y) * box.width + x]; };
@@ -1008,7 +1008,7 @@ void smoothPlainAreas(uint8_t* plane, int width, const Box& box, const std::vect
         }
     }
 
-    std::vector<uint8_t> before(size_t(box.width) * box.height);
+    std::vector<uint8_t> settled(size_t(box.width) * box.height), before(settled.size());
     for (int y = 0; y < box.height; ++y) std::copy_n(&value(0, y), box.width, before.begin() + long(y) * box.width);
     // Real detail is more than a lone speck: its neighbours differ as well.
     const auto isDetail = [&](int x, int y, float base) {
@@ -1041,8 +1041,10 @@ void smoothPlainAreas(uint8_t* plane, int width, const Box& box, const std::vect
             mixed /= weight;
             if (open(x, y) > 0.9f && std::abs(pixel - mixed) > 7 && isDetail(x, y, mixed)) continue;
             pixel = uint8_t(std::clamp(std::lround(pixel + weight * (mixed - pixel)), 0L, 255L));
+            settled[size_t(y) * box.width + x] = weight > 0.9f;
         }
     }
+    return settled;
 }
 
 // While the logo is growing we cannot tell its exact shape. But the frame just
@@ -1102,9 +1104,10 @@ Box joined(const Box& a, const Box& b) {
 
 }  // namespace
 
-void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture, int width, int height,
-                     std::vector<uint8_t>& before) {
-    if (watermark.spotAtFrame.empty()) return;
+std::vector<Mask> removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture, int width, int height,
+                                  std::vector<uint8_t>& before) {
+    std::vector<Mask> guesses;
+    if (watermark.spotAtFrame.empty()) return guesses;
     const double unit = width / kDesignWidth, rate = watermark.frameRate, seconds = frame / rate;
     const size_t last = watermark.spotAtFrame.size() - 1;
     const int current = watermark.spotAtFrame[std::min(frame, last)];
@@ -1112,7 +1115,10 @@ void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture,
     const auto remember = [&] {
         if (seconds < kLogoSettled) before.assign(picture, picture + size_t(width) * height * 3 / 2);
     };
-    if (seconds < kLogoAppears) return remember();
+    if (seconds < kLogoAppears) {
+        remember();
+        return guesses;
+    }
 
     // How strong the watermark should be: it fades out and in around a switch.
     double nearest = 1e9;
@@ -1208,7 +1214,10 @@ void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture,
         }
 
         uncover(picture, width, box, cover.white, cover.through, cover.fullThrough, false);
-        smoothPlainAreas(picture, width, box, cover.fullThrough, 8, unit);
+        Mask guess = {box, sortPixels(cover.fullThrough, box.width, box.height, 0.08f)};
+        const std::vector<uint8_t> plain = smoothPlainAreas(picture, width, box, cover.fullThrough, 8, unit);
+        for (size_t i = 0; i < plain.size(); ++i) guess.pixels[i] = guess.pixels[i] != kClear && !plain[i];
+        guesses.push_back(std::move(guess));
 
         // The colour planes are half as wide and half as tall. White has no
         // colour, so it only makes the colours weaker.
@@ -1233,6 +1242,7 @@ void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture,
         }
     }
     remember();
+    return guesses;
 }
 
 }  // namespace storylab

@@ -12,6 +12,12 @@ struct Box {
     int x = 0, y = 0, width = 0, height = 0;
 };
 
+// Which pixels inside a box are marked: 1 for yes, 0 for no.
+struct Mask {
+    Box box;
+    std::vector<uint8_t> pixels;
+};
+
 // One part of the watermark, such as the logo or the handle. For each pixel it
 // says how solid the white is and how much the soft shadow darkens the picture,
 // both from 0 (not at all) to 1 (completely).
@@ -42,8 +48,9 @@ struct Watermark {
 std::optional<Watermark> findWatermark(const FrameSource& source);
 
 // Takes the watermark off one yuv420p frame. Call it for every frame in order,
-// with the same "before", which it uses to remember an earlier picture.
-void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture, int width, int height,
-                     std::vector<uint8_t>& before);
+// with the same "before", which it uses to remember an earlier picture. Returns
+// which pixels had to be guessed.
+std::vector<Mask> removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture, int width, int height,
+                                  std::vector<uint8_t>& before);
 
 }  // namespace storylab
