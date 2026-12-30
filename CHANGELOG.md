@@ -5,4 +5,12 @@ All notable changes are listed here. The longer story of each change, including 
 ## [Unreleased]
 
 ### Added
+- `storylab clean` finds the Instagram end card, cuts it off and saves a new copy.
+- `--end` cuts a chosen number of seconds, and `-o` chooses the new file's name.
+- `storylab info` shows the details of a video.
+- Automatic tests, run on Mac and Linux by GitHub after every push.
 - Project skeleton: README, build setup, licence and a program that prints its version.
+
+### Changed
+- The README now describes the full plan: a small video editor that starts with cleaning reels.
+- The version is now printed with `storylab --version`.

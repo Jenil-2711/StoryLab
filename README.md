@@ -1,31 +1,65 @@
 # StoryLab
 
-A small video tool that cleans downloaded Instagram Reels: it removes the 2-second end card (the Instagram logo and sound at the very end) and, later, the handle watermark.
+A desktop app for editing reels and short videos. Its first feature cleans saved Instagram Reels: it cuts off the end card (the Instagram logo and sound at the very end) and, soon, hides the handle watermark.
+
+StoryLab is in its early stages. Today it is a command that removes the end card. The app window comes later.
 
 ## Why I made it
 
-I save a lot of motivational and edit-style reels to show my little brother. Every download ends with the same fixed end card and carries a watermark, which spoils them. I wanted a simple tool that fixes that, so I built one.
+I save a lot of motivational and edit-style reels to show my little brother. Every download ends with the same end card and carries a watermark, which spoils them. I wanted a simple tool that fixes that, so I built one, and it is growing into a small video editor.
 
-## Plan
+## Use it
 
-- [ ] Cut the end card (about 2 seconds) from the end of a reel
-- [ ] Remove or hide the handle watermark
-- [ ] Command line first, then a small window to drop files into
-- [ ] Clean several reels in one go
+```bash
+./build/storylab clean reel.mp4
+```
 
-## Honest limits
+This finds the end card, cuts it off and saves `reel_clean.mp4` next to the original. The original is never changed. If there is no end card, StoryLab says so and does nothing.
 
-Good enough for reels, not a studio editor. A fixed watermark can be hidden well; one that moves around the frame needs more work, and that is on the plan.
+| Command | What it does |
+|---|---|
+| `storylab clean reel.mp4` | Find and cut the end card |
+| `storylab clean reel.mp4 --end 3.9` | Cut a chosen number of seconds instead |
+| `storylab clean reel.mp4 -o new.mp4` | Choose the name of the new file |
+| `storylab info reel.mp4` | Show length, size, frame rate and sound |
 
 ## Build
 
-Needs a C++17 compiler, CMake and ffmpeg.
+Needs a Mac or Linux computer with a C++17 compiler, CMake and ffmpeg (5.1 or newer). On a Mac:
+
+```bash
+xcode-select --install
+brew install cmake ffmpeg
+```
+
+Then:
 
 ```bash
 cmake -S . -B build
 cmake --build build
-./build/storylab
+./build/storylab --help
 ```
+
+To run the tests:
+
+```bash
+ctest --test-dir build --output-on-failure --parallel 3
+```
+
+## Plan
+
+- [x] Cut the end card automatically
+- [ ] Hide the handle watermark
+- [ ] Clean several reels in one go
+- [ ] An app window with a one-press Quick Clean button
+- [ ] A timeline: trim, split, reorder and join clips
+- [ ] Text, music and fades
+- [ ] Speed, filters and transitions
+- [ ] An installer and version 1.0
+
+## Honest limits
+
+A simple editor for reels, not a professional studio. Hiding a watermark means filling in what was behind it, so it can leave a smudge on a busy picture.
 
 ## Personal use
 
