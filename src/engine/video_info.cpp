@@ -46,7 +46,7 @@ VideoInfo readVideoInfo(const fs::path& file) {
     const Error notAVideo("This does not look like a working video: " + file.string());
 
     const ProcessResult video = run({"ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries",
-                                     "stream=codec_name,width,height,avg_frame_rate:format=duration", "-of",
+                                     "stream=codec_name,width,height,avg_frame_rate,color_space,color_primaries,color_transfer:format=duration", "-of",
                                      "default=noprint_wrappers=1", path});
     auto fields = readFields(video.output);
     if (video.exitCode != 0 || fields["codec_name"].empty()) throw notAVideo;
@@ -56,6 +56,12 @@ VideoInfo readVideoInfo(const fs::path& file) {
     info.width = static_cast<int>(number(fields["width"]));
     info.height = static_cast<int>(number(fields["height"]));
     info.frameRate = fraction(fields["avg_frame_rate"]);
+    const auto known = [](const std::string& value) {
+        return value == "unknown" || value == "reserved" || value == "N/A" ? std::string() : value;
+    };
+    info.colourSpace = known(fields["color_space"]);
+    info.colourPrimaries = known(fields["color_primaries"]);
+    info.colourTransfer = known(fields["color_transfer"]);
     info.duration = number(fields["duration"]);
 
     const ProcessResult sound = run({"ffprobe", "-v", "error", "-select_streams", "a", "-show_entries",

@@ -14,6 +14,11 @@ struct VideoInfo {
     std::string videoCodec;
     bool hasSound = false;
 
+    // How colours are stored. Empty if the file does not say.
+    std::string colourSpace;
+    std::string colourPrimaries;
+    std::string colourTransfer;
+
     // When each frame is stored in the file, in seconds, in file order.
     // Some videos store frames in a different order from how they are shown.
     std::vector<double> frameTimes;

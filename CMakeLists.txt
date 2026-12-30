@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(storylab VERSION 0.2.0 LANGUAGES CXX)
+project(storylab VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,8 +14,10 @@ endif()
 add_library(storylab_engine STATIC
   src/engine/clean.cpp
   src/engine/end_card.cpp
+  src/engine/frames.cpp
   src/engine/process.cpp
   src/engine/video_info.cpp
+  src/engine/watermark.cpp
 )
 target_include_directories(storylab_engine PUBLIC src)
 target_compile_options(storylab_engine PRIVATE -Wall -Wextra)
@@ -31,7 +33,8 @@ if(BUILD_TESTING)
   target_compile_options(storylab_tests PRIVATE -Wall -Wextra)
   target_link_libraries(storylab_tests PRIVATE storylab_engine)
   # One entry per test, so ctest can run them at the same time.
-  foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order never-overwrites clear-errors command)
+  foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order removes-watermark
+          never-overwrites clear-errors command)
     add_test(NAME ${name} COMMAND storylab_tests $<TARGET_FILE:storylab> ${name})
   endforeach()
 endif()

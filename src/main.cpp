@@ -14,13 +14,16 @@ namespace {
 const char* const kHelp =
     "StoryLab cleans saved reels.\n"
     "\n"
-    "  storylab clean <video>    Cut the Instagram end card and save a clean copy\n"
+    "  storylab clean <video>    Cut the end card, remove the watermark and save a\n"
+    "                            clean copy\n"
     "  storylab info <video>     Show the details of a video\n"
     "  storylab --version        Show the version\n"
     "\n"
     "Options for clean:\n"
     "  --end <seconds>           Cut this many seconds from the end instead of\n"
     "                            finding the end card automatically\n"
+    "  --keep-watermark          Only cut the end card. This is faster and keeps the\n"
+    "                            picture exactly as it was\n"
     "  -o <file>                 Choose the name of the new file\n"
     "\n"
     "Your original video is never changed.\n";
@@ -46,6 +49,8 @@ int clean(const std::vector<std::string>& args) {
         const bool hasNext = i + 1 < args.size();
         if (args[i] == "--end") {
             options.secondsToCut = readSeconds(hasNext ? args[++i] : "");
+        } else if (args[i] == "--keep-watermark") {
+            options.keepWatermark = true;
         } else if (args[i] == "-o") {
             if (!hasNext) throw storylab::Error("-o needs a file name");
             options.output = args[++i];
@@ -59,15 +64,20 @@ int clean(const std::vector<std::string>& args) {
     }
     if (input.empty()) throw storylab::Error("Which video? For example: storylab clean reel.mp4");
 
+    std::cout << "Cleaning..." << std::endl;
     const storylab::CleanResult result = storylab::cleanReel(input, options);
     if (!result.cleaned) {
-        std::cout << "No Instagram end card found, so nothing was changed.\n"
-                     "If there is one, cut it by hand, for example: --end 3.9\n";
+        std::cout << "Nothing to clean was found, so no new file was made.\n"
+                     "If there is an end card, cut it by hand, for example: --end 3.9\n";
         return 0;
     }
-    std::printf("Cut %.2f seconds from the end.\n", result.secondsCut);
-    if (result.reencoded) std::printf("The video was saved again at high quality to cut at the exact frame.\n");
-    std::printf("Saved: %s\n", result.output.string().c_str());
+    if (result.secondsCut > 0) {
+        std::printf("End card:   cut %.2f seconds\n", result.secondsCut);
+    } else {
+        std::printf("End card:   none found\n");
+    }
+    if (!options.keepWatermark) std::printf("Watermark:  %s\n", result.watermarkRemoved ? "removed" : "none found");
+    std::printf("Saved:      %s\n", result.output.string().c_str());
     return 0;
 }
 

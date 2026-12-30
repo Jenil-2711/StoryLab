@@ -1,8 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <vector>
+
+#include <sys/types.h>
 
 namespace storylab {
 
@@ -21,5 +24,31 @@ struct ProcessResult {
 // not through a shell, so spaces and quotes in file names are safe.
 // Throws Error if the program is not installed.
 ProcessResult run(const std::vector<std::string>& command);
+
+// A running program that we read from or write to bit by bit, for videos that
+// are too big to hold in memory all at once.
+class Stream {
+public:
+    enum class Direction { FromProgram, ToProgram };
+
+    Stream(const std::vector<std::string>& command, Direction direction);
+    ~Stream();
+    Stream(const Stream&) = delete;
+    Stream& operator=(const Stream&) = delete;
+
+    // Reads until the buffer is full or the program has no more. Returns how
+    // many bytes arrived.
+    size_t read(void* buffer, size_t size);
+
+    // Returns false if the program stopped listening.
+    bool write(const void* buffer, size_t size);
+
+    // Closes our end, waits for the program and returns its exit code.
+    int finish();
+
+private:
+    int pipe_ = -1;
+    pid_t pid_ = 0;
+};
 
 }  // namespace storylab

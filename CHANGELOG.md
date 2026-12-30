@@ -5,6 +5,8 @@ All notable changes are listed here. The longer story of each change, including 
 ## [Unreleased]
 
 ### Added
+- `storylab clean` also finds and removes the Instagram watermark: the logo, the handle and the song name.
+- `--keep-watermark` only cuts the end card.
 - `storylab clean` finds the Instagram end card, cuts it off and saves a new copy.
 - `--end` cuts a chosen number of seconds, and `-o` chooses the new file's name.
 - `storylab info` shows the details of a video.

@@ -1,8 +1,8 @@
 # StoryLab
 
-A desktop app for editing reels and short videos. Its first feature cleans saved Instagram Reels: it cuts off the end card (the Instagram logo and sound at the very end) and, soon, hides the handle watermark.
+A desktop app for editing reels and short videos. Its first feature cleans saved Instagram Reels: it cuts off the end card (the Instagram logo and sound at the very end) and removes the handle watermark.
 
-StoryLab is in its early stages. Today it is a command that removes the end card. The app window comes later.
+StoryLab is in its early stages. Today it is a command that cleans one reel at a time. The app window comes later.
 
 ## Why I made it
 
@@ -14,11 +14,12 @@ I save a lot of motivational and edit-style reels to show my little brother. Eve
 ./build/storylab clean reel.mp4
 ```
 
-This finds the end card, cuts it off and saves `reel_clean.mp4` next to the original. The original is never changed. If there is no end card, StoryLab says so and does nothing.
+This cuts off the end card, removes the watermark and saves `reel_clean.mp4` next to the original. The original is never changed. If there is nothing to clean, StoryLab says so and makes no new file.
 
 | Command | What it does |
 |---|---|
-| `storylab clean reel.mp4` | Find and cut the end card |
+| `storylab clean reel.mp4` | Cut the end card and remove the watermark |
+| `storylab clean reel.mp4 --keep-watermark` | Only cut the end card, which is faster and keeps full quality |
 | `storylab clean reel.mp4 --end 3.9` | Cut a chosen number of seconds instead |
 | `storylab clean reel.mp4 -o new.mp4` | Choose the name of the new file |
 | `storylab info reel.mp4` | Show length, size, frame rate and sound |
@@ -49,7 +50,7 @@ ctest --test-dir build --output-on-failure --parallel 3
 ## Plan
 
 - [x] Cut the end card automatically
-- [ ] Hide the handle watermark
+- [x] Remove the handle watermark automatically
 - [ ] Clean several reels in one go
 - [ ] An app window with a one-press Quick Clean button
 - [ ] A timeline: trim, split, reorder and join clips
@@ -59,7 +60,7 @@ ctest --test-dir build --output-on-failure --parallel 3
 
 ## Honest limits
 
-A simple editor for reels, not a professional studio. Hiding a watermark means filling in what was behind it, so it can leave a smudge on a busy picture.
+A simple editor for reels, not a professional studio. Removing a watermark means filling in what was behind it from the picture around it. On plain areas it disappears. On a busy picture it can leave a faint patch, and small text behind it can lose a few letters.
 
 ## Personal use
 

@@ -1,6 +1,7 @@
 // Tests for the engine and the command. The clips are drawn by ffmpeg while
 // the tests run, so no real reels are needed. Run with: ctest --test-dir build
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -14,8 +15,10 @@
 
 #include "engine/clean.h"
 #include "engine/end_card.h"
+#include "engine/frames.h"
 #include "engine/process.h"
 #include "engine/video_info.h"
+#include "engine/watermark.h"
 
 namespace fs = std::filesystem;
 using namespace storylab;
@@ -139,6 +142,95 @@ void testFramesStoredOutOfOrder(const fs::path& folder) {
     check(someSavedAgain, "at least one of these cuts needs the video saved again");
 }
 
+// Draws a pretend watermark, a logo with a made-up handle under it, as a
+// see-through picture. Sizes are for a video 540 pixels wide.
+void drawWatermark(const fs::path& file) {
+    const int width = 120, height = 64;
+    std::string pixels(size_t(width) * height * 4, '\0');
+    const auto paint = [&](int x, int y) {
+        for (int c = 0; c < 4; ++c) pixels[(size_t(y) * width + x) * 4 + c] = char(c == 3 ? 235 : 255);
+    };
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            const double dx = std::abs(x - 15.5), dy = std::abs(y - 15.5);
+            const double cornerX = std::max(dx - 7, 0.0), cornerY = std::max(dy - 7, 0.0);
+            const double corner = std::sqrt(cornerX * cornerX + cornerY * cornerY);
+            const double ring = std::sqrt(dx * dx + dy * dy);
+            const bool dot = std::abs(x - 24.5) <= 2 && std::abs(y - 7.5) <= 2;
+            if ((corner <= 9 && corner >= 6) || (ring <= 8.5 && ring >= 5.5) || dot) paint(x, y);
+        }
+    }
+    // Letters: an upright line each, with bars at different heights.
+    for (int letter = 0; letter < 9; ++letter) {
+        const int left = 1 + letter * 12;
+        for (int y = 53; y < 64; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                if (x < 3 || (y - 53 + letter * 3) % 9 < 2) paint(left + x, y);
+            }
+        }
+    }
+    std::ofstream out(file, std::ios::binary);
+    out << "P7\nWIDTH " << width << "\nHEIGHT " << height << "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n" << pixels;
+}
+
+// The average difference between two clips, in one area, from 0 to 255.
+double difference(const fs::path& a, const fs::path& b, const std::string& area) {
+    const auto read = [&](const fs::path& file) {
+        return run({"ffmpeg", "-v", "error", "-i", ffmpegPath(file), "-vf", "crop=" + area, "-pix_fmt", "gray", "-f",
+                    "rawvideo", "-"}).output;
+    };
+    const std::string one = read(a), two = read(b);
+    if (one.empty() || one.size() != two.size()) return 255;
+    double total = 0;
+    for (size_t i = 0; i < one.size(); ++i) total += std::abs(int(uint8_t(one[i])) - int(uint8_t(two[i])));
+    return total / one.size();
+}
+
+void testRemovesWatermark(const fs::path& folder) {
+    // The same moving picture with and without a watermark that swaps sides
+    // after 3 seconds, just as Instagram's does.
+    const fs::path plain = folder / "plain.mp4", marked = folder / "marked.mp4", mark = folder / "mark.pam";
+    drawWatermark(mark);
+    const std::string moving = "mandelbrot=s=540x960:r=30:start_scale=2:end_scale=0.4:end_pts=150";
+    const std::vector<std::string> save = {"-frames:v", "150", "-c:v", "libx264", "-crf", "12", "-preset", "veryfast",
+                                           "-pix_fmt", "yuv420p"};
+    std::vector<std::string> first = {"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", moving};
+    std::vector<std::string> second = first;
+    second.insert(second.end(),
+                  {"-i", ffmpegPath(mark), "-filter_complex",
+                   "[1]split[a][b];[b]split[logo][text];"
+                   "[logo]crop=32:32:0:0[logo];[text]crop=120:12:0:52[text];"
+                   "[0][logo]overlay=470:230:enable='lt(t,2.99)'[v];[v][text]overlay=393:284:enable='lt(t,2.99)'[v];"
+                   "[v][a]overlay=65:635:enable='gte(t,2.99)'"});
+    first.insert(first.end(), save.begin(), save.end());
+    second.insert(second.end(), save.begin(), save.end());
+    first.push_back(ffmpegPath(plain));
+    second.push_back(ffmpegPath(marked));
+    if (run(first).exitCode != 0 || run(second).exitCode != 0) throw std::runtime_error("ffmpeg could not draw the clips");
+
+    const VideoInfo info = readVideoInfo(marked);
+    const auto found = findWatermark(FrameSource::open(marked, info, info.frameTimes.size()));
+    check(found.has_value(), "watermark found");
+    if (found) {
+        check(found->switches.size() == 1 && std::abs(int(found->switches[0]) - 90) <= 1, "side switch found");
+        check(!found->hasSongName, "no song name imagined");
+    }
+    check(!findWatermark(FrameSource::open(plain, info, info.frameTimes.size())), "no watermark imagined");
+
+    const CleanResult result = cleanReel(marked, {});
+    check(result.cleaned && result.watermarkRemoved && result.secondsCut == 0, "watermark removed, nothing cut");
+    check(frameCount(result.output) == 150, "every frame kept");
+    for (const std::string area : {"130:90:385:220", "130:80:55:625"}) {
+        const double before = difference(plain, marked, area), after = difference(plain, result.output, area);
+        check(after < before / 3, "watermark area looks right again: " + std::to_string(before) + " to " + std::to_string(after));
+    }
+    check(difference(plain, result.output, "540:180:0:0") < 3, "the rest of the picture is unchanged");
+
+    CleanOptions keep;
+    keep.keepWatermark = true;
+    check(!cleanReel(marked, keep).cleaned, "--keep-watermark leaves it alone");
+}
+
 void testNeverOverwrites(const fs::path& folder) {
     const fs::path file = folder / "my brother's reel \"1\".mp4";  // awkward names must work too
     makeClip(file, Clip());
@@ -201,6 +293,7 @@ int main(int argc, char** argv) {
         {"finds-end-card", testFindsEndCard},
         {"leaves-other-reels-alone", testLeavesOtherReelsAlone},
         {"frames-out-of-order", testFramesStoredOutOfOrder},
+        {"removes-watermark", testRemovesWatermark},
         {"never-overwrites", testNeverOverwrites},
         {"clear-errors", testClearErrors},
         {"command", [&](const fs::path& folder) { testCommand(folder, storylab); }},
