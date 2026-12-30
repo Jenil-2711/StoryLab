@@ -11,16 +11,22 @@
 // places: right of centre near the top, or left of centre lower down. It
 // starts on the right and swaps sides every few seconds with a quick fade.
 //
-//   1. We know exactly what the logo looks like and how far across it sits, so
-//      we slide a drawing of it down both sides and see where it fits best.
+//   1. We know what the logo looks like and how far across it sits, so we
+//      slide a drawing of it down both sides and see where it fits best.
 //   2. For every frame, the side where the logo fits better is the one in use.
 //   3. The handle is different for every creator. Its letters stay bright while
 //      the video behind them changes, so a pixel that is bright in nearly every
-//      frame belongs to a letter. The same handle appears in both places, so
-//      the two are lined up and must agree.
+//      frame belongs to a letter. How bright tells us how solid it is.
 //
-// Only the pixels of the letters and lines are filled in, not a whole box, so
-// as much of the real picture as possible is kept.
+// How it is removed
+//
+// The watermark is white paint that is partly see-through, with a soft shadow:
+//
+//     what we see = picture x (1 - shadow) x (1 - white) + white
+//
+// Knowing "white" and "shadow" for a pixel, we can work out the picture again.
+// Only where the paint is nearly solid is there nothing left to work out.
+// Those few pixels are filled in from the picture on both sides of the line.
 //
 // All sizes below are for a video 1080 pixels wide, and are scaled to fit.
 
@@ -37,13 +43,20 @@ constexpr double kSongTop = 124;
 constexpr double kSongBottom = 172;
 constexpr double kTextLength = 640;  // room for the longest handles
 
-constexpr double kFadeSeconds = 0.45;     // a side switch, with some room to spare
+constexpr float kDarkEnough = 0.35f;
+
+constexpr double kFadeSeconds = 0.4;      // half of a side switch, with some room to spare
 
 // At the start, the logo pops up first. Then the handle and song name slide up.
 constexpr double kLogoSettled = 0.55;
-constexpr double kTextAppears = 0.7;
-constexpr double kTextSettled = 1.25;
-constexpr double kSlide = 30;  // how far they slide
+constexpr double kLogoAppears = 0.12;
+constexpr double kTextAppears = 0.79;
+constexpr double kTextSettled = 1.15;
+constexpr double kSlide = 26;  // how far they slide
+
+// A little later the logo turns pink for a moment.
+constexpr double kPinkStarts = 2.1;
+constexpr double kPinkEnds = 4.7;
 
 double lengthOf(double x, double y) { return std::sqrt(x * x + y * y); }
 
@@ -216,7 +229,7 @@ uint8_t pixelAt(const std::vector<uint8_t>& frame, int width, int height, int x,
     return x < 0 || y < 0 || x >= width || y >= height ? 0 : frame[size_t(y) * width + x];
 }
 
-// The value each pixel stays above in 9 frames out of 10.
+// The value each pixel stays above in 7 frames out of 8.
 Patch steadyBrightness(const std::vector<const std::vector<uint8_t>*>& frames, int width, int height, const Box& box) {
     Patch steady = makePatch(box.width, box.height);
     std::vector<uint8_t> values(frames.size());
@@ -225,9 +238,9 @@ Patch steadyBrightness(const std::vector<const std::vector<uint8_t>*>& frames, i
             for (size_t i = 0; i < frames.size(); ++i) {
                 values[i] = pixelAt(*frames[i], width, height, box.x + x, box.y + y);
             }
-            const auto tenth = values.begin() + long(values.size() / 10);
-            std::nth_element(values.begin(), tenth, values.end());
-            steady.at(x, y) = *tenth;
+            const auto low = values.begin() + long(values.size() / 8);
+            std::nth_element(values.begin(), low, values.end());
+            steady.at(x, y) = *low;
         }
     }
     return steady;
@@ -264,6 +277,65 @@ Alignment alignHandles(const Patch& right, const Patch& left, double unit) {
     return best;
 }
 
+// 1 if two pictures show the same shapes, 0 if they have nothing in common.
+double similarity(const Patch& one, const Patch& two) {
+    double sumA = 0, sumB = 0, sumAA = 0, sumBB = 0, sumAB = 0;
+    const double n = double(one.pixels.size());
+    for (size_t i = 0; i < one.pixels.size(); ++i) {
+        const double a = one.pixels[i], b = two.pixels[i];
+        sumA += a;
+        sumB += b;
+        sumAA += a * a;
+        sumBB += b * b;
+        sumAB += a * b;
+    }
+    const double spread = std::sqrt(std::max(0.0, sumAA - sumA * sumA / n) * std::max(0.0, sumBB - sumB * sumB / n));
+    return (sumAB - sumA * sumB / n) / (spread + n);
+}
+
+struct Offset {
+    int x = 0, y = 0;
+};
+
+// Finds the small move that makes a shape fit a steady picture best.
+Offset bestOffset(const Patch& shape, const Patch& steady, int reach) {
+    Offset best;
+    double bestScore = 0;
+    for (int dy = -reach; dy <= reach; ++dy) {
+        for (int dx = -reach; dx <= reach; ++dx) {
+            double sumA = 0, sumB = 0, sumBB = 0, sumAB = 0, n = 0;
+            for (int y = reach; y < shape.height - reach; ++y) {
+                for (int x = reach; x < shape.width - reach; ++x) {
+                    const double a = shape.at(x - dx, y - dy), b = steady.at(x, y) / 255;
+                    sumA += a;
+                    sumB += b;
+                    sumBB += b * b;
+                    sumAB += a * b;
+                    ++n;
+                }
+            }
+            const double score = (sumAB - sumA * sumB / n) / std::sqrt(std::max(0.0, sumBB - sumB * sumB / n) + 0.001 * n);
+            // Prefer no move unless another place is clearly better.
+            const double handicap = dx == 0 && dy == 0 ? 1.0 : 0.995;
+            if (score * handicap > bestScore) {
+                bestScore = score * handicap;
+                best = {dx, dy};
+            }
+        }
+    }
+    return best;
+}
+
+Patch shifted(const Patch& from, int across) {
+    Patch to = makePatch(from.width, from.height);
+    for (int y = 0; y < from.height; ++y) {
+        for (int x = std::max(0, -across); x < std::min(from.width, from.width - across); ++x) {
+            to.at(x + across, y) = from.at(x, y);
+        }
+    }
+    return to;
+}
+
 // Letters are bright and stand out from what is around them.
 std::vector<uint8_t> findLetters(const Patch& steady, double unit) {
     std::vector<uint8_t> letters(steady.pixels.size());
@@ -297,15 +369,6 @@ void grow(std::vector<uint8_t>& marks, int width, int height, int reach) {
         }
     }
     marks.swap(result);
-}
-
-// Marks tiny gaps between marked areas too, so no stray specks are left.
-void closeGaps(std::vector<uint8_t>& marks, int width, int height, int reach) {
-    const auto flip = [&marks] { for (uint8_t& mark : marks) mark = !mark; };
-    grow(marks, width, height, reach);
-    flip();
-    grow(marks, width, height, reach);
-    flip();
 }
 
 // Marks the thin bright strokes in part of one frame: pixels clearly brighter
@@ -346,48 +409,152 @@ double share(const std::vector<uint8_t>& marks) {
     return marks.empty() ? 0 : double(std::count(marks.begin(), marks.end(), 1)) / marks.size();
 }
 
-WatermarkSpot makeSpot(int side, double x, double y, const std::vector<uint8_t>& letters, const Box& text, double unit,
-                       int width, int height) {
-    // The box holds the logo, the handle, and room for the handle to slide in.
-    const int slide = int(std::lround(kSlide * unit));
-    const int left = std::min(text.x, int(x - (kLogoHalf + 6) * unit));
-    const int right = std::max(text.x + text.width, int(x + (kLogoHalf + 6) * unit) + 1);
-    const int upper = int(y - (kLogoHalf + 6) * unit);
-    const Box box = clip({left, upper, right - left, text.y + text.height + slide - upper}, width, height);
+// Works out marked pixels from the picture around them. From each one we look
+// both ways along eight lines until we meet real picture. Where the two ends of
+// a line look alike, the line most likely runs along an edge or across a plain
+// area, so it counts for much more. This keeps edges sharp where a simple blur
+// would smear them.
+void fillIn(Patch& picture, const std::vector<uint8_t>& marks) {
+    const int directions[8][2] = {{1, 0}, {0, 1}, {1, 1}, {1, -1}, {2, 1}, {2, -1}, {1, 2}, {1, -2}};
+    const int width = picture.width, height = picture.height;
+    const auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < width && y < height; };
+    const auto marked = [&](int x, int y) { return marks[size_t(y) * width + x] != 0; };
 
-    WatermarkSpot spot;
-    spot.shape = {box, std::vector<uint8_t>(size_t(box.width) * box.height)};
-    spot.logoArriving = spot.logo = spot.textArriving = spot.shape;
-    const double spare = std::max(2.5, 2 / unit);
-    for (int yy = 0; yy < box.height; ++yy) {
-        for (int xx = 0; xx < box.width; ++xx) {
-            const double dx = (box.x + xx + 0.5 - x) / unit, dy = (box.y + yy + 0.5 - y) / unit;
-            const size_t i = size_t(yy) * box.width + xx;
-            spot.shape.pixels[i] = spot.logo.pixels[i] = spot.textArriving.pixels[i] = onLogo(dx, dy, spare);
-            spot.logoArriving.pixels[i] = std::max(std::abs(dx), std::abs(dy)) <= kLogoHalf + 3;
+    struct End {
+        bool found = false;
+        float value = 0;
+        float distance = 0;
+    };
+    const auto look = [&](int x, int y, int dx, int dy) {
+        End end;
+        int steps = 0;
+        do {
+            x += dx;
+            y += dy;
+            ++steps;
+        } while (inside(x, y) && marked(x, y));
+        if (!inside(x, y)) return end;
+        end.found = true;
+        end.distance = float(steps * lengthOf(dx, dy));
+        // Average with the next pixel along, so that noise matters less.
+        end.value = picture.at(x, y);
+        const int nx = x + dx, ny = y + dy;
+        if (inside(nx, ny) && !marked(nx, ny)) end.value = (end.value + picture.at(nx, ny)) / 2;
+        return end;
+    };
+
+    std::vector<std::pair<size_t, float>> filled;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            if (!marked(x, y)) continue;
+            float total = 0, weights = 0;
+            for (const auto& direction : directions) {
+                const End one = look(x, y, direction[0], direction[1]);
+                const End two = look(x, y, -direction[0], -direction[1]);
+                float value = 0, weight = 0;
+                if (one.found && two.found) {
+                    const float length = one.distance + two.distance;
+                    value = (one.value * two.distance + two.value * one.distance) / length;
+                    const float cost = length * (1 + std::abs(one.value - two.value) * 40);
+                    weight = 1 / (cost * cost);
+                } else if (one.found || two.found) {
+                    const End& end = one.found ? one : two;
+                    value = end.value;
+                    weight = 0.02f / (end.distance * end.distance);
+                }
+                total += value * weight;
+                weights += weight;
+            }
+            if (weights > 0) filled.emplace_back(size_t(y) * width + x, total / weights);
         }
     }
-    for (int ty = 0; ty < text.height; ++ty) {
-        for (int tx = 0; tx < text.width; ++tx) {
-            if (!letters[size_t(ty) * text.width + tx]) continue;
-            const int xx = text.x + tx - box.x;
-            for (int down = 0; down <= slide; ++down) {
-                const int yy = text.y + ty + down - box.y;
-                if (xx < 0 || yy < 0 || xx >= box.width || yy >= box.height) continue;
-                const size_t i = size_t(yy) * box.width + xx;
-                if (down == 0) spot.shape.pixels[i] = 1;
-                spot.textArriving.pixels[i] = 1;
+    for (const auto& [i, value] : filled) picture.pixels[i] = value;
+}
+
+// A soft blur, used to work out the shadow from the shape that casts it.
+std::vector<float> blur(const std::vector<float>& from, int width, int height, double size) {
+    const int reach = int(3 * size) + 1;
+    std::vector<float> weights;
+    for (int d = -reach; d <= reach; ++d) weights.push_back(float(std::exp(-d * d / (2 * size * size))));
+    const float sum = std::accumulate(weights.begin(), weights.end(), 0.0f);
+    for (float& weight : weights) weight /= sum;
+    std::vector<float> half(from.size()), full(from.size());
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            for (int d = std::max(-reach, -x); d <= std::min(reach, width - 1 - x); ++d) {
+                half[size_t(y) * width + x] += from[size_t(y) * width + x + d] * weights[d + reach];
             }
         }
     }
-    closeGaps(spot.shape.pixels, box.width, box.height, std::max(1, int(std::lround(2 * unit))));
-    Box song = textBox(side, x, y, kSongTop, kSongBottom, unit);
-    // The song name scrolls inside a window about 310 design pixels wide.
-    const int window = int(std::lround(330 * unit));
-    if (side == 0) song.x += song.width - window;
-    song.width = window;
-    spot.songName = clip(song, width, height);
-    return spot;
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            for (int d = std::max(-reach, -y); d <= std::min(reach, height - 1 - y); ++d) {
+                full[size_t(y) * width + x] += half[size_t(y + d) * width + x] * weights[d + reach];
+            }
+        }
+    }
+    return full;
+}
+
+struct Shape {
+    Patch white;       // how solid the white is
+    float backdrop = 1;  // how bright the video behind it stayed: lower is better
+};
+
+// Turns steady brightness into how solid the white is. "marks" says roughly
+// where the shape is, and what is left behind it is worked out and taken away.
+Shape solidity(const Patch& steady, const std::vector<uint8_t>& marks) {
+    Shape shape;
+    shape.white = steady;
+    for (float& value : shape.white.pixels) value /= 255;
+    Patch behind = shape.white;
+    fillIn(behind, marks);
+    double total = 0;
+    int counted = 0;
+    for (size_t i = 0; i < marks.size(); ++i) {
+        float& value = shape.white.pixels[i];
+        if (!marks[i]) {
+            value = 0;
+            continue;
+        }
+        total += behind.pixels[i];
+        ++counted;
+        value = std::clamp((value - behind.pixels[i]) / std::max(0.05f, 1 - behind.pixels[i]), 0.0f, 1.0f);
+        if (value < 0.03f) value = 0;
+    }
+    shape.backdrop = counted > 0 ? float(total / counted) : 1;
+    return shape;
+}
+
+// Adds the soft shadow and moves the shape to its place in the frame.
+Layer makeLayer(const Patch& white, int x, int y, double shadowSize, double shadowStrength, double unit) {
+    int left = white.width, right = -1;
+    for (int yy = 0; yy < white.height; ++yy) {
+        for (int xx = 0; xx < white.width; ++xx) {
+            if (white.at(xx, yy) <= 0) continue;
+            left = std::min(left, xx);
+            right = std::max(right, xx);
+        }
+    }
+    Layer layer;
+    if (right < left) return layer;
+    const int room = int(std::ceil(20 * unit)), down = int(std::lround(unit));
+    layer.box = {x + left - room, y - room, right - left + 1 + 2 * room, white.height + 2 * room};
+    layer.white.resize(size_t(layer.box.width) * layer.box.height);
+    for (int yy = 0; yy < white.height; ++yy) {
+        for (int xx = left; xx <= right; ++xx) {
+            layer.white[size_t(yy + room) * layer.box.width + xx - left + room] = white.at(xx, yy);
+        }
+    }
+    const std::vector<float> soft = blur(layer.white, layer.box.width, layer.box.height, shadowSize * unit);
+    layer.shadow.resize(soft.size());
+    for (int yy = down; yy < layer.box.height; ++yy) {
+        for (int xx = 0; xx < layer.box.width; ++xx) {
+            layer.shadow[size_t(yy) * layer.box.width + xx] =
+                float(shadowStrength * soft[size_t(yy - down) * layer.box.width + xx]);
+        }
+    }
+    return layer;
 }
 
 }  // namespace
@@ -431,58 +598,86 @@ std::optional<Watermark> findWatermark(const FrameSource& source) {
         if (watermark.spotAtFrame[i] != watermark.spotAtFrame[i - 1]) watermark.switches.push_back(i);
     }
 
-    // Group the sample frames by side, leaving out fades and the arrival.
+    // Group the sample frames by side, leaving out fades, the arrival and the
+    // time when the logo is pink.
     std::vector<const std::vector<uint8_t>*> steadyFrames[2];
     const double fade = kFadeSeconds * source.frameRate;
     for (const auto& [n, picture] : samples) {
-        bool settled = n > kTextSettled * source.frameRate;
+        const double seconds = n / source.frameRate;
+        bool settled = seconds > kTextSettled && (seconds < kPinkStarts || seconds > kPinkEnds);
         for (size_t change : watermark.switches) settled = settled && std::abs(double(n) - double(change)) > fade;
         if (settled) steadyFrames[watermark.spotAtFrame[n]].push_back(&picture);
     }
+    if (steadyFrames[0].empty() && steadyFrames[1].empty()) return std::nullopt;
 
-    double x[2], y[2];
-    Box text[2];
-    Patch steady[2];
+    // The logo and handle look the same on both sides. Each side uses its own
+    // shape if the video behind it was dark enough to measure it well.
+    // Otherwise it borrows the shape from the other side.
+    const auto usable = [&](int side) { return steadyFrames[side].size() >= 5 || steadyFrames[1 - side].empty(); };
+    Box logoBox[2], text[2];
+    Patch steadyLogo[2], steadyText[2];
+    Shape logoShape[2], textShape[2];
+    const double toPixels = kStripUnit * unit;
+    const int half = int(std::ceil((kLogoHalf + 6) * unit));
     for (int side = 0; side < 2; ++side) {
-        const double toPixels = kStripUnit * unit;
-        x[side] = kLogoAcross[side] * unit + (places[side].left - kStripMargin) * toPixels;
-        y[side] = (places[side].up + logo.size / 2.0) * toPixels;
-        text[side] = textBox(side, x[side], y[side], kTextTop, kTextBottom, unit);
-        if (!steadyFrames[side].empty()) steady[side] = steadyBrightness(steadyFrames[side], width, height, text[side]);
-    }
+        const double x = kLogoAcross[side] * unit + (places[side].left - kStripMargin) * toPixels;
+        const double y = (places[side].up + logo.size / 2.0) * toPixels;
+        logoBox[side] = {int(std::lround(x)) - half, int(std::lround(y)) - half, 2 * half, 2 * half};
+        text[side] = textBox(side, x, y, kTextTop, kTextBottom, unit);
+        if (steadyFrames[side].empty()) continue;
 
-    std::vector<uint8_t> letters[2];
+        steadyLogo[side] = steadyBrightness(steadyFrames[side], width, height, logoBox[side]);
+        std::vector<uint8_t> marks(steadyLogo[side].pixels.size());
+        for (int yy = 0; yy < 2 * half; ++yy) {
+            for (int xx = 0; xx < 2 * half; ++xx) {
+                marks[size_t(yy) * 2 * half + xx] = onLogo((xx + 0.5 - half) / unit, (yy + 0.5 - half) / unit, 3.5);
+            }
+        }
+        logoShape[side] = solidity(steadyLogo[side], marks);
+
+        steadyText[side] = steadyBrightness(steadyFrames[side], width, height, text[side]);
+        std::vector<uint8_t> letters = findLetters(steadyText[side], unit);
+        grow(letters, text[side].width, text[side].height, std::max(1, int(std::lround(2 * unit))));
+        textShape[side] = solidity(steadyText[side], letters);
+    }
+    const auto better = [&](const Shape(&shapes)[2]) {
+        if (!usable(0)) return 1;
+        if (!usable(1)) return 0;
+        return shapes[1].backdrop < shapes[0].backdrop ? 1 : 0;
+    };
+    const int bestLogo = better(logoShape), bestText = better(textShape);
     const bool both = steadyFrames[0].size() >= 5 && steadyFrames[1].size() >= 5;
-    const Alignment alignment = both ? alignHandles(steady[0], steady[1], unit) : Alignment();
-    if (alignment.score > 0.3) {
-        // A letter must be bright in both places.
-        Patch agreed = makePatch(steady[1].width, steady[1].height);
-        for (int yy = 0; yy < agreed.height; ++yy) {
-            for (int xx = 0; xx + alignment.shift < agreed.width; ++xx) {
-                agreed.at(xx, yy) = std::min(steady[1].at(xx, yy), steady[0].at(xx + alignment.shift, yy));
-            }
-        }
-        letters[1] = findLetters(agreed, unit);
-        letters[0].assign(letters[1].size(), 0);
-        for (int yy = 0; yy < agreed.height; ++yy) {
-            for (int xx = 0; xx + alignment.shift < agreed.width; ++xx) {
-                const size_t row = size_t(yy) * agreed.width;
-                letters[0][row + xx + alignment.shift] = letters[1][row + xx];
-            }
-        }
-    } else {
-        for (int side = 0; side < 2; ++side) {
-            if (steadyFrames[side].empty()) {
-                letters[side].assign(size_t(text[side].width) * text[side].height, 0);
-            } else {
-                letters[side] = findLetters(steady[side], unit);
-            }
-        }
-    }
-
+    const Alignment aligned = both ? alignHandles(steadyText[0], steadyText[1], unit) : Alignment();
     for (int side = 0; side < 2; ++side) {
-        grow(letters[side], text[side].width, text[side].height, std::max(2, int(std::lround(3 * unit))));
-        watermark.spots.push_back(makeSpot(side, x[side], y[side], letters[side], text[side], unit, width, height));
+        WatermarkSpot spot;
+        Box place = logoBox[side];
+        const bool ownLogo = side == bestLogo || (usable(side) && logoShape[side].backdrop < kDarkEnough);
+        const bool ownText = side == bestText || (usable(side) && textShape[side].backdrop < kDarkEnough);
+        if (!ownLogo && !steadyFrames[side].empty()) {
+            const Offset offset = bestOffset(logoShape[bestLogo].white, steadyLogo[side], 4);
+            place.x += offset.x;
+            place.y += offset.y;
+        }
+        spot.logo = makeLayer(logoShape[ownLogo ? side : bestLogo].white, place.x, place.y, 8, 0.16, unit);
+
+        if (ownText) {
+            spot.handle = makeLayer(textShape[side].white, text[side].x, text[side].y, 6, 0.127, unit);
+        } else if (aligned.score > 0.3) {
+            const int across = side == 0 ? aligned.shift : -aligned.shift;
+            const Patch moved = shifted(textShape[bestText].white, across);
+            const Offset offset = bestOffset(moved, steadyText[side], 2);
+            spot.handle = makeLayer(moved, text[side].x + offset.x, text[side].y + offset.y, 6, 0.127, unit);
+        } else if (!steadyFrames[side].empty()) {
+            spot.handle = makeLayer(textShape[side].white, text[side].x, text[side].y, 6, 0.127, unit);
+        }
+
+        Box song = textBox(side, place.x + half, place.y + half, kSongTop, kSongBottom, unit);
+        // The song name scrolls inside a window about 310 design pixels wide.
+        const int window = int(std::lround(330 * unit));
+        if (side == 0) song.x += song.width - window;
+        song.width = window;
+        spot.songArea = clip(song, width, height);
+        watermark.spots.push_back(std::move(spot));
     }
 
     // A song name is a line of thin bright strokes that is there in most frames
@@ -492,7 +687,7 @@ std::optional<Watermark> findWatermark(const FrameSource& source) {
     std::vector<double> before, after;
     for (const auto& [n, picture] : samples) {
         if (n < kTextSettled * source.frameRate) continue;
-        const Box& box = watermark.spots[firstSide].songName;
+        const Box& box = watermark.spots[firstSide].songArea;
         if (box.width == 0 || box.height == 0) break;
         (n < firstSwitch ? before : after).push_back(share(thinBrightStrokes(picture.data(), width, box, unit)));
     }
@@ -500,131 +695,434 @@ std::optional<Watermark> findWatermark(const FrameSource& source) {
         std::nth_element(before.begin(), before.begin() + long(before.size() / 5), before.end());
         watermark.hasSongName = before[before.size() / 5] > 0.10;
     }
+    if (watermark.hasSongName) {
+        // A short song name stands still, and can be measured like the handle.
+        std::vector<const std::vector<uint8_t>*> frames;
+        for (const auto& [n, picture] : samples) {
+            if (n > kTextSettled * source.frameRate && n + fade < firstSwitch) frames.push_back(&picture);
+        }
+        WatermarkSpot& spot = watermark.spots[firstSide];
+        if (frames.size() >= 5) {
+            const Patch steady = steadyBrightness(frames, width, height, spot.songArea);
+            // If it stands still, it looks the same early and late.
+            const long third = long(frames.size() / 3) + 1;
+            const Patch early = steadyBrightness({frames.begin(), frames.begin() + third}, width, height, spot.songArea);
+            const Patch late = steadyBrightness({frames.end() - third, frames.end()}, width, height, spot.songArea);
+            std::vector<uint8_t> gray(steady.pixels.begin(), steady.pixels.end());
+            std::vector<uint8_t> marks =
+                thinBrightStrokes(gray.data(), steady.width, {0, 0, steady.width, steady.height}, unit);
+            if (share(marks) > 0.08 && similarity(early, late) > 0.75) {
+                grow(marks, steady.width, steady.height, std::max(1, int(std::lround(2 * unit))));
+                spot.song = makeLayer(solidity(steady, marks).white, spot.songArea.x, spot.songArea.y, 6, 0.127, unit);
+            }
+        }
+    }
     return watermark;
 }
 
 namespace {
 
-// Fills in the marked pixels. From each one we look both ways along eight
-// lines until we meet real picture. Where the two ends of a line look alike,
-// the line most likely runs along an edge or across a plain area, so it counts
-// for much more. This keeps edges sharp where a simple blur would smear them.
-void fillIn(uint8_t* plane, int width, int height, const Box& box, const std::vector<uint8_t>& marks) {
-    const int directions[8][2] = {{1, 0}, {0, 1}, {1, 1}, {1, -1}, {2, 1}, {2, -1}, {1, 2}, {1, -2}};
-    const auto marked = [&](int x, int y) {
-        const int bx = x - box.x, by = y - box.y;
-        return bx >= 0 && by >= 0 && bx < box.width && by < box.height && marks[size_t(by) * box.width + bx];
-    };
-    const auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < width && y < height; };
+// Everything the watermark does to one part of a frame.
+struct Cover {
+    Box box;
+    std::vector<float> white;    // white that was added
+    std::vector<float> through;  // how much of the picture still shows
+    std::vector<float> fullThrough;  // the same, if it were not fading
+};
 
-    struct End {
-        bool found = false;
-        float value = 0;
-        float distance = 0;
-    };
-    const auto look = [&](int x, int y, int dx, int dy) {
-        End end;
-        int steps = 0;
-        do {
-            x += dx;
-            y += dy;
-            ++steps;
-        } while (inside(x, y) && marked(x, y));
-        if (!inside(x, y)) return end;
-        end.found = true;
-        end.distance = float(steps * lengthOf(dx, dy));
-        // Average with the next pixel along, so that noise matters less.
-        end.value = plane[size_t(y) * width + x];
-        const int nx = x + dx, ny = y + dy;
-        if (inside(nx, ny) && !marked(nx, ny)) end.value = (end.value + plane[size_t(ny) * width + nx]) / 2;
-        return end;
-    };
-
-    std::vector<std::pair<size_t, uint8_t>> filled;
-    for (int by = 0; by < box.height; ++by) {
-        for (int bx = 0; bx < box.width; ++bx) {
-            if (!marks[size_t(by) * box.width + bx]) continue;
-            const int x = box.x + bx, y = box.y + by;
-            float total = 0, weights = 0;
-            for (const auto& direction : directions) {
-                const End one = look(x, y, direction[0], direction[1]);
-                const End two = look(x, y, -direction[0], -direction[1]);
-                float value = 0, weight = 0;
-                if (one.found && two.found) {
-                    const float length = one.distance + two.distance;
-                    value = (one.value * two.distance + two.value * one.distance) / length;
-                    const float cost = length * (1 + std::abs(one.value - two.value) / 6);
-                    weight = 1 / (cost * cost);
-                } else if (one.found || two.found) {
-                    const End& end = one.found ? one : two;
-                    value = end.value;
-                    weight = 0.02f / (end.distance * end.distance);
-                }
-                total += value * weight;
-                weights += weight;
-            }
-            if (weights > 0) {
-                filled.emplace_back(size_t(y) * width + x, uint8_t(std::clamp(std::lround(total / weights), 0L, 255L)));
-            }
+void addLayer(Cover& cover, const Layer& layer, int down, float strength) {
+    for (int y = 0; y < layer.box.height; ++y) {
+        const int cy = layer.box.y + y + down - cover.box.y;
+        if (cy < 0 || cy >= cover.box.height) continue;
+        for (int x = 0; x < layer.box.width; ++x) {
+            const int cx = layer.box.x + x - cover.box.x;
+            if (cx < 0 || cx >= cover.box.width) continue;
+            const size_t from = size_t(y) * layer.box.width + x, to = size_t(cy) * cover.box.width + cx;
+            const float white = strength * layer.white[from], shadow = strength * layer.shadow[from];
+            cover.white[to] = cover.white[to] * (1 - shadow) * (1 - white) + white;
+            cover.through[to] *= (1 - shadow) * (1 - white);
+            cover.fullThrough[to] *= (1 - layer.shadow[from]) * (1 - layer.white[from]);
         }
     }
-    for (const auto& [i, value] : filled) plane[i] = value;
 }
 
-void fillInAllPlanes(const Mask& mask, uint8_t* picture, int width, int height) {
-    if (mask.box.width == 0 || mask.box.height == 0) return;
-    fillIn(picture, width, height, mask.box, mask.pixels);
-
-    // The colour planes are half as wide and half as tall.
-    const int x0 = mask.box.x / 2, y0 = mask.box.y / 2;
-    const Box small = {x0, y0, (mask.box.x + mask.box.width + 1) / 2 - x0, (mask.box.y + mask.box.height + 1) / 2 - y0};
-    std::vector<uint8_t> marks(size_t(small.width) * small.height);
-    for (int y = 0; y < mask.box.height; ++y) {
-        for (int x = 0; x < mask.box.width; ++x) {
-            if (!mask.pixels[size_t(y) * mask.box.width + x]) continue;
-            marks[size_t((mask.box.y + y) / 2 - y0) * small.width + (mask.box.x + x) / 2 - x0] = 1;
+// Treats a layer as completely solid, for when its colour is not known.
+void addSolid(Cover& cover, const Layer& layer) {
+    std::vector<uint8_t> marks(layer.white.size());
+    for (size_t i = 0; i < marks.size(); ++i) marks[i] = layer.white[i] > 0.04f;
+    grow(marks, layer.box.width, layer.box.height, 1);
+    for (int y = 0; y < layer.box.height; ++y) {
+        const int cy = layer.box.y + y - cover.box.y;
+        for (int x = 0; x < layer.box.width; ++x) {
+            const int cx = layer.box.x + x - cover.box.x;
+            if (cy < 0 || cy >= cover.box.height || cx < 0 || cx >= cover.box.width) continue;
+            const size_t from = size_t(y) * layer.box.width + x, to = size_t(cy) * cover.box.width + cx;
+            cover.through[to] = marks[from] ? 0 : cover.through[to] * (1 - layer.shadow[from]);
+            cover.fullThrough[to] = cover.through[to];
         }
     }
-    grow(marks, small.width, small.height, 1);  // colour bleeds a little further
+}
+
+// Video brightness runs from 16 for black to 235 for white.
+float fromVideo(uint8_t value) { return (value - 16) / 219.0f; }
+
+// Measures how strongly a layer shows in this frame, from 0 to 1. It compares
+// the pixels of its lines with the picture right beside them. "expected" is
+// used where that says little, such as white lines on a white picture.
+float measureStrength(const Layer& layer, int down, float expected, const uint8_t* picture, int width, int height) {
+    const Box box = clip({layer.box.x, layer.box.y + down, layer.box.width, layer.box.height}, width, height);
+    Patch area = makePatch(box.width, box.height);
+    std::vector<uint8_t> marks(area.pixels.size());
+    const auto index = [&](int x, int y) {
+        return size_t(box.y + y - layer.box.y - down) * layer.box.width + (box.x + x - layer.box.x);
+    };
+    for (int y = 0; y < box.height; ++y) {
+        for (int x = 0; x < box.width; ++x) {
+            area.at(x, y) = fromVideo(picture[size_t(box.y + y) * width + box.x + x]);
+            marks[size_t(y) * box.width + x] = layer.white[index(x, y)] > 0.05f;
+        }
+    }
+    Patch behind = area;
+    fillIn(behind, marks);
+    double match = 0, size = 0;
+    int counted = 0;
+    for (int y = 0; y < box.height; ++y) {
+        for (int x = 0; x < box.width; ++x) {
+            const float white = layer.white[index(x, y)];
+            if (white < 0.5f) continue;
+            const double change = white * (1 - behind.at(x, y));  // what full strength would add
+            match += (area.at(x, y) - behind.at(x, y)) * change;
+            size += change * change;
+            ++counted;
+        }
+    }
+    const double trust = 0.01 * counted + 1e-6;
+    return float(std::clamp((match + trust * expected) / (size + trust), 0.0, 1.0));
+}
+
+// How well a layer matches the frame when moved down by some pixels.
+float matchAt(const Layer& layer, int down, const uint8_t* picture, int width, int height) {
+    double sumA = 0, sumB = 0, sumAA = 0, sumBB = 0, sumAB = 0, n = 0;
+    for (int y = 0; y < layer.box.height; ++y) {
+        const int py = layer.box.y + y + down;
+        for (int x = 0; x < layer.box.width; ++x) {
+            const int px = layer.box.x + x;
+            if (px < 0 || py < 0 || px >= width || py >= height) continue;
+            const double a = layer.white[size_t(y) * layer.box.width + x], b = fromVideo(picture[size_t(py) * width + px]);
+            sumA += a;
+            sumB += b;
+            sumAA += a * a;
+            sumBB += b * b;
+            sumAB += a * b;
+            ++n;
+        }
+    }
+    if (n == 0) return 0;
+    const double spread = std::sqrt(std::max(0.0, sumAA - sumA * sumA / n) * std::max(0.0, sumBB - sumB * sumB / n));
+    return float((sumAB - sumA * sumB / n) / (spread + 0.001 * n));
+}
+
+// How far we can believe what we work out for a pixel.
+enum Kind : uint8_t {
+    kClear = 0,   // real picture, perhaps a little darkened by the shadow
+    kBeside = 1,  // right next to a line, so slightly spoiled by video compression
+    kEdge = 2,    // at the edge of a line, where white and picture are mixed
+    kLine = 3,    // under a line
+};
+
+std::vector<uint8_t> sortPixels(const std::vector<float>& through, int width, int height, float jump) {
+    std::vector<uint8_t> kinds(through.size());
+    const auto each = [&](const auto& action) {
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) action(x, y, size_t(y) * width + x);
+        }
+    };
+    const auto neighbours = [&](int x, int y, const auto& action) {
+        for (int yy = std::max(0, y - 1); yy <= std::min(height - 1, y + 1); ++yy) {
+            for (int xx = std::max(0, x - 1); xx <= std::min(width - 1, x + 1); ++xx) action(size_t(yy) * width + xx);
+        }
+    };
+    each([&](int x, int y, size_t i) {
+        float least = 1, most = 0;
+        neighbours(x, y, [&](size_t n) {
+            least = std::min(least, through[n]);
+            most = std::max(most, through[n]);
+        });
+        kinds[i] = most - least > jump ? kEdge : through[i] < 0.75f ? kLine : kClear;
+    });
+    const std::vector<uint8_t> lines = kinds;
+    each([&](int x, int y, size_t i) {
+        if (lines[i] == kClear) neighbours(x, y, [&](size_t n) { if (lines[n] != kClear) kinds[i] = kBeside; });
+    });
+    return kinds;
+}
+
+// Our measurement of the watermark is never perfect, which would leave a faint
+// ghost of it behind. A ghost shows as pixels of one kind all being a little too
+// dark or too bright compared with the picture around them, while real detail
+// goes both ways. So the average difference nearby is taken away.
+void removeGhost(Patch& seen, const Patch& filled, const std::vector<uint8_t>& kinds,
+                 const std::vector<float>& fullThrough, int reach) {
+    const int width = seen.width, height = seen.height, wide = width + 1;
+    const auto group = [&](size_t i) {
+        return kinds[i] == kEdge ? 3 + std::clamp(int(fullThrough[i] * 5), 0, 4) : int(kinds[i]) == kLine ? 2 : 1;
+    };
+    // Big differences are real detail, such as text, so they count for little.
+    const auto difference = [&](size_t i) {
+        const float d = seen.pixels[i] - filled.pixels[i];
+        return std::abs(d) < 0.12f ? d : 0.0f;
+    };
+    std::vector<float> correction(seen.pixels.size());
+    for (int wanted = 1; wanted <= 7; ++wanted) {
+        // Running totals make it quick to add up any rectangle.
+        std::vector<double> sums(size_t(wide) * (height + 1)), counts(sums.size());
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const size_t i = size_t(y) * width + x, t = size_t(y + 1) * wide + x + 1;
+                const bool mine = kinds[i] != kClear && group(i) == wanted;
+                sums[t] = sums[t - 1] + sums[t - wide] - sums[t - wide - 1] + (mine ? difference(i) : 0);
+                counts[t] = counts[t - 1] + counts[t - wide] - counts[t - wide - 1] + mine;
+            }
+        }
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const size_t i = size_t(y) * width + x;
+                if (kinds[i] == kClear || group(i) != wanted) continue;
+                const int x0 = std::max(0, x - reach), x1 = std::min(width, x + reach + 1);
+                const int y0 = std::max(0, y - reach), y1 = std::min(height, y + reach + 1);
+                const auto within = [&](const std::vector<double>& t) {
+                    return t[size_t(y1) * wide + x1] - t[size_t(y0) * wide + x1] - t[size_t(y1) * wide + x0] +
+                           t[size_t(y0) * wide + x0];
+                };
+                correction[i] = float(within(sums) / (within(counts) + 3));
+            }
+        }
+    }
+    for (size_t i = 0; i < correction.size(); ++i) seen.pixels[i] -= correction[i];
+}
+
+// Takes the cover off one plane of the frame. "fullThrough" is how much would
+// show through if the watermark were not fading.
+void uncover(uint8_t* plane, int width, const Box& box, const std::vector<float>& white,
+             const std::vector<float>& through, const std::vector<float>& fullThrough, bool colour) {
+    const float zero = colour ? 128 : 16, scale = colour ? 224 : 219;
+    const float lowest = colour ? -0.5f : 0, highest = colour ? 0.5f : 1;
+    Patch seen = makePatch(box.width, box.height);
+    const std::vector<uint8_t> kinds = sortPixels(fullThrough, box.width, box.height, 0.08f);
+    for (int y = 0; y < box.height; ++y) {
+        for (int x = 0; x < box.width; ++x) {
+            const size_t i = size_t(y) * box.width + x;
+            const float value = (plane[size_t(box.y + y) * width + box.x + x] - zero) / scale;
+            seen.pixels[i] = std::clamp((value - white[i]) / std::max(through[i], 0.02f), lowest, highest);
+        }
+    }
+    Patch filled = seen;
+    fillIn(filled, kinds);
+    if (!colour) removeGhost(seen, filled, kinds, fullThrough, std::max(6, width / 70));
+    for (int y = 0; y < box.height; ++y) {
+        for (int x = 0; x < box.width; ++x) {
+            const size_t i = size_t(y) * box.width + x;
+            if (kinds[i] == kClear && through[i] > 0.998f) continue;
+            float trust = 1;
+            if (kinds[i] != kClear) {
+                // The more of the picture shows through, the more we trust it.
+                // Colour is stored too coarsely to trust near a thin line.
+                const float clear = through[i] * through[i];
+                const float doubt = kinds[i] == kBeside ? 0.35f : kinds[i] == kEdge ? 1.0f : 0.05f;
+                trust = colour ? 0 : clear / (clear + doubt);
+            }
+            const float value = filled.pixels[i] + trust * (seen.pixels[i] - filled.pixels[i]);
+            plane[size_t(box.y + y) * width + box.x + x] =
+                uint8_t(std::clamp(std::lround(value * scale + zero), 0L, 255L));
+        }
+    }
+}
+
+// While the logo is growing we cannot tell its exact shape. But the frame just
+// before it had none, so that piece of picture is carried forward, following
+// any small movement of the camera. Returns false if the scene has changed.
+bool carryForward(const std::vector<uint8_t>& before, uint8_t* picture, int width, int height, const Box& hole, double unit) {
+    if (before.empty()) return false;
+    const int ring = std::max(4, int(14 * unit)), reach = 4;
+    const Box area = {hole.x - ring, hole.y - ring, hole.width + 2 * ring, hole.height + 2 * ring};
+    if (area.x < reach || area.y < reach || area.x + area.width + reach > width || area.y + area.height + reach > height) {
+        return false;
+    }
+    double best = 1e18;
+    Offset move;
+    for (int dy = -reach; dy <= reach; ++dy) {
+        for (int dx = -reach; dx <= reach; ++dx) {
+            double total = 0;
+            int counted = 0;
+            for (int y = area.y; y < area.y + area.height; ++y) {
+                for (int x = area.x; x < area.x + area.width; ++x) {
+                    if (x >= hole.x && x < hole.x + hole.width && y >= hole.y && y < hole.y + hole.height) continue;
+                    total += std::abs(int(picture[size_t(y) * width + x]) - int(before[size_t(y + dy) * width + x + dx]));
+                    ++counted;
+                }
+            }
+            total /= counted;
+            if (dx != 0 || dy != 0) total += 0.05;  // prefer standing still
+            if (total < best) {
+                best = total;
+                move = {dx, dy};
+            }
+        }
+    }
+    if (best > 6) return false;
+    for (int y = hole.y; y < hole.y + hole.height; ++y) {
+        std::copy_n(before.begin() + long(size_t(y + move.y) * width + hole.x + move.x), hole.width,
+                    picture + size_t(y) * width + hole.x);
+    }
     const size_t full = size_t(width) * height;
-    fillIn(picture + full, width / 2, height / 2, small, marks);
-    fillIn(picture + full + full / 4, width / 2, height / 2, small, marks);
+    for (size_t start : {full, full + full / 4}) {
+        for (int y = hole.y / 2; y < (hole.y + hole.height) / 2; ++y) {
+            for (int x = hole.x / 2; x < (hole.x + hole.width) / 2; ++x) {
+                const int fromX = x + int(std::lround(move.x / 2.0)), fromY = y + int(std::lround(move.y / 2.0));
+                picture[start + size_t(y) * (width / 2) + x] = before[start + size_t(fromY) * (width / 2) + fromX];
+            }
+        }
+    }
+    return true;
+}
+
+Box joined(const Box& a, const Box& b) {
+    if (a.width == 0 || a.height == 0) return b;
+    if (b.width == 0 || b.height == 0) return a;
+    const int x = std::min(a.x, b.x), y = std::min(a.y, b.y);
+    return {x, y, std::max(a.x + a.width, b.x + b.width) - x, std::max(a.y + a.height, b.y + b.height) - y};
 }
 
 }  // namespace
 
-void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture, int width, int height) {
+void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture, int width, int height,
+                     std::vector<uint8_t>& before) {
     if (watermark.spotAtFrame.empty()) return;
-    const double unit = width / kDesignWidth;
+    const double unit = width / kDesignWidth, rate = watermark.frameRate, seconds = frame / rate;
     const size_t last = watermark.spotAtFrame.size() - 1;
-    const int side = watermark.spotAtFrame[std::min(frame, last)];
-    const double rate = watermark.frameRate;
+    const int current = watermark.spotAtFrame[std::min(frame, last)];
+    // Remember the latest clean frame for as long as the logo is growing.
+    const auto remember = [&] {
+        if (seconds < kLogoSettled) before.assign(picture, picture + size_t(width) * height * 3 / 2);
+    };
+    if (seconds < kLogoAppears) return remember();
 
-    bool use[2] = {side == 0, side == 1};
-    for (size_t change : watermark.switches) {
-        if (std::abs(double(frame) - double(change)) <= kFadeSeconds * rate) use[0] = use[1] = true;
+    // How strong the watermark should be: it fades out and in around a switch.
+    double nearest = 1e9;
+    for (size_t change : watermark.switches) nearest = std::min(nearest, std::abs(double(frame) - double(change)));
+    const bool fading = nearest <= kFadeSeconds * rate;
+    const float usual = float(std::clamp(nearest / (rate / 3), 0.0, 1.0));
+
+    for (int side = 0; side < 2; ++side) {
+        if (side != current && !fading) continue;
+        const WatermarkSpot& spot = watermark.spots[side];
+        const float expected = side == current ? usual : 0;
+        const bool pink = seconds > kPinkStarts && seconds < kPinkEnds;
+        const bool logoArriving = seconds < kLogoSettled;
+        const bool textShown = seconds >= kTextAppears;
+        const bool songShown = watermark.hasSongName && textShown && side == watermark.spotAtFrame.front() &&
+                               (watermark.switches.empty() || frame < watermark.switches.front() + kFadeSeconds * rate);
+
+        const int slide = int(std::ceil((kSlide + 6) * unit));
+        Box box = joined(spot.logo.box, spot.handle.box);
+        if (songShown) box = joined(box, joined(spot.song.box, spot.songArea));
+        if (textShown && seconds < kTextSettled) box.height += slide;
+        // Leave a margin so there is real picture on every side, and start on
+        // an even pixel because the colour planes are half size.
+        const int room = int(std::ceil(6 * unit)) + 2;
+        box = clip({(box.x - room) & ~1, (box.y - room) & ~1, (box.width + 2 * room + 3) & ~1,
+                    (box.height + 2 * room + 3) & ~1}, width, height);
+        if (box.width == 0 || box.height == 0) continue;
+
+        Cover cover = {box, std::vector<float>(size_t(box.width) * box.height),
+                       std::vector<float>(size_t(box.width) * box.height, 1.0f),
+                       std::vector<float>(size_t(box.width) * box.height, 1.0f)};
+        const auto addMeasured = [&](const Layer& layer) {
+            if (layer.empty()) return;
+            int down = 0;
+            float guess = expected;
+            if (seconds < kTextSettled && &layer != &spot.logo) {
+                // Sliding in: look for it near where it usually is by now.
+                guess = float(std::clamp((seconds - 0.8) / 0.2, 0.0, 1.0));
+                const int usualDown = int(std::lround(std::clamp(1 - (seconds - 0.867) / 0.2, 0.0, 1.0) * kSlide * unit));
+                down = usualDown;
+                float best = 0.15f;
+                for (int d = std::max(0, usualDown - int(7 * unit)); d <= usualDown + int(7 * unit); ++d) {
+                    const float match = matchAt(layer, d, picture, width, height);
+                    if (match > best) {
+                        best = match;
+                        down = d;
+                    }
+                }
+            }
+            float strength = measureStrength(layer, down, guess, picture, width, height);
+            if (strength > 0.9f) strength = 1;
+            if (strength > 0.03f) addLayer(cover, layer, down, strength);
+        };
+
+        if (logoArriving) {
+            const int inset = int(15 * unit);
+            const Box& logo = spot.logo.box;
+            const Box hole = clip({(logo.x + inset) & ~1, (logo.y + inset) & ~1, (logo.width - 2 * inset + 1) & ~1,
+                                   (logo.height - 2 * inset + 1) & ~1}, width, height);
+            if (!carryForward(before, picture, width, height, hole, unit)) {
+                for (int y = 0; y < hole.height; ++y) {
+                    for (int x = 0; x < hole.width; ++x) {
+                        const size_t i = size_t(hole.y + y - box.y) * box.width + hole.x + x - box.x;
+                        cover.through[i] = cover.fullThrough[i] = 0;
+                    }
+                }
+            }
+        } else if (pink && !fading) {
+            addSolid(cover, spot.logo);
+        } else {
+            addMeasured(spot.logo);
+        }
+        if (textShown) addMeasured(spot.handle);
+        if (songShown && !spot.song.empty()) {
+            addMeasured(spot.song);
+        } else if (songShown) {
+            // A scrolling name moves, so its letters are found in every frame.
+            Box area = spot.songArea;
+            const bool arriving = seconds < kTextSettled;
+            if (arriving) area.height = std::min(height - area.y, area.height + slide);
+            std::vector<uint8_t> marks = thinBrightStrokes(picture, width, area, unit, arriving ? 5 : 12);
+            grow(marks, area.width, area.height, std::max(1, int(std::lround(2 * unit))));
+            for (int y = 0; y < area.height; ++y) {
+                for (int x = 0; x < area.width; ++x) {
+                    if (!marks[size_t(y) * area.width + x]) continue;
+                    const int cx = area.x + x - box.x, cy = area.y + y - box.y;
+                    if (cx >= 0 && cy >= 0 && cx < box.width && cy < box.height) {
+                        cover.through[size_t(cy) * box.width + cx] = 0;
+                        cover.fullThrough[size_t(cy) * box.width + cx] = 0;
+                    }
+                }
+            }
+        }
+
+        uncover(picture, width, box, cover.white, cover.through, cover.fullThrough, false);
+
+        // The colour planes are half as wide and half as tall. White has no
+        // colour, so it only makes the colours weaker.
+        const Box small = {box.x / 2, box.y / 2, box.width / 2, box.height / 2};
+        const auto halved = [&](const std::vector<float>& from) {
+            std::vector<float> to(size_t(small.width) * small.height);
+            for (int y = 0; y < small.height; ++y) {
+                for (int x = 0; x < small.width; ++x) {
+                    const size_t i = size_t(2 * y) * box.width + 2 * x;
+                    to[size_t(y) * small.width + x] =
+                        (from[i] + from[i + 1] + from[i + box.width] + from[i + box.width + 1]) / 4;
+                }
+            }
+            return to;
+        };
+        const std::vector<float> none(size_t(small.width) * small.height);
+        const std::vector<float> through = halved(cover.through), fullThrough = halved(cover.fullThrough);
+        const size_t full = size_t(width) * height;
+        uncover(picture + full, width / 2, small, none, through, fullThrough, true);
+        uncover(picture + full + full / 4, width / 2, small, none, through, fullThrough, true);
     }
-    const size_t firstSwitch = watermark.switches.empty() ? last + 1 : watermark.switches.front();
-    const double seconds = frame / rate;
-    if (watermark.hasSongName && seconds >= kTextAppears && frame < firstSwitch + kFadeSeconds * rate) {
-        // The song name moves, so its letters are found again in every frame.
-        // While it slides in it is fainter and lower down.
-        Box box = watermark.spots[watermark.spotAtFrame.front()].songName;
-        const bool arriving = seconds < kTextSettled;
-        if (arriving) box.height = std::min(height - box.y, box.height + int(kSlide * unit));
-        Mask song = {box, thinBrightStrokes(picture, width, box, unit, arriving ? 5 : 14)};
-        grow(song.pixels, box.width, box.height, std::max(2, int(std::lround(3 * unit))));
-        fillInAllPlanes(song, picture, width, height);
-    }
-    for (int s = 0; s < 2; ++s) {
-        if (!use[s]) continue;
-        const WatermarkSpot& spot = watermark.spots[s];
-        const Mask& mask = seconds < kLogoSettled   ? spot.logoArriving
-                           : seconds < kTextAppears ? spot.logo
-                           : seconds < kTextSettled ? spot.textArriving
-                                                    : spot.shape;
-        fillInAllPlanes(mask, picture, width, height);
-    }
+    remember();
 }
 
 }  // namespace storylab

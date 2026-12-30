@@ -81,9 +81,10 @@ bool saveWithoutWatermark(const FrameSource& source, const fs::path& output, con
     Stream reader(source.readCommand("yuv420p"), Stream::Direction::FromProgram);
     Stream writer(command, Stream::Direction::ToProgram);
     std::vector<uint8_t> frame(size_t(source.width) * source.height * 3 / 2);
+    std::vector<uint8_t> before;
     size_t saved = 0;
     while (reader.read(frame.data(), frame.size()) == frame.size()) {
-        removeWatermark(watermark, saved, frame.data(), source.width, source.height);
+        removeWatermark(watermark, saved, frame.data(), source.width, source.height, before);
         if (!writer.write(frame.data(), frame.size())) break;
         ++saved;
     }

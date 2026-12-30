@@ -14,5 +14,6 @@ All notable changes are listed here. The longer story of each change, including 
 - Project skeleton: README, build setup, licence and a program that prints its version.
 
 ### Changed
+- Removing the watermark now brings back the real picture behind it where it can, instead of blurring the whole area.
 - The README now describes the full plan: a small video editor that starts with cleaning reels.
 - The version is now printed with `storylab --version`.

@@ -187,8 +187,8 @@ double difference(const fs::path& a, const fs::path& b, const std::string& area)
 }
 
 void testRemovesWatermark(const fs::path& folder) {
-    // The same moving picture with and without a watermark that swaps sides
-    // after 3 seconds, just as Instagram's does.
+    // The same moving picture with and without a watermark. Like Instagram's,
+    // its logo comes first, then the handle, and it swaps sides later on.
     const fs::path plain = folder / "plain.mp4", marked = folder / "marked.mp4", mark = folder / "mark.pam";
     drawWatermark(mark);
     const std::string moving = "mandelbrot=s=540x960:r=30:start_scale=2:end_scale=0.4:end_pts=150";
@@ -200,7 +200,8 @@ void testRemovesWatermark(const fs::path& folder) {
                   {"-i", ffmpegPath(mark), "-filter_complex",
                    "[1]split[a][b];[b]split[logo][text];"
                    "[logo]crop=32:32:0:0[logo];[text]crop=120:12:0:52[text];"
-                   "[0][logo]overlay=470:230:enable='lt(t,2.99)'[v];[v][text]overlay=393:284:enable='lt(t,2.99)'[v];"
+                   "[0][logo]overlay=470:230:enable='between(t,0.13,2.99)'[v];"
+                   "[v][text]overlay=393:284:enable='between(t,0.95,2.99)'[v];"
                    "[v][a]overlay=65:635:enable='gte(t,2.99)'"});
     first.insert(first.end(), save.begin(), save.end());
     second.insert(second.end(), save.begin(), save.end());

@@ -60,7 +60,7 @@ ctest --test-dir build --output-on-failure --parallel 3
 
 ## Honest limits
 
-A simple editor for reels, not a professional studio. Removing a watermark means filling in what was behind it from the picture around it. On plain areas it disappears. On a busy picture it can leave a faint patch, and small text behind it can lose a few letters.
+A simple editor for reels, not a professional studio. The watermark is partly see-through, so StoryLab works out most of the picture behind it. Under the solid parts of the letters nothing is left to recover, so those thin lines are filled in from the picture beside them. On plain areas the watermark disappears. On a very busy picture a faint trace can remain.
 
 ## Personal use
 
