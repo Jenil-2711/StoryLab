@@ -10,3 +10,4 @@ One note per change: what happened, what was tried, what was learned.
 | 4 | [A cleaner clean](04-a-cleaner-clean.md) | Improvement |
 | 5 | [The ghost on a bright screen](05-the-ghost-on-a-bright-screen.md) | Bug fix |
 | 6 | [Real pixels from other frames](06-real-pixels-from-other-frames.md) | Improvement |
+| 7 | [Measuring instead of guessing](07-measuring-instead-of-guessing.md) | Improvement |

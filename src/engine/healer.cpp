@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <thread>
 #include <utility>
 
@@ -18,6 +19,7 @@ Box within(Box box, int width, int height) {
     box.y = std::clamp(box.y, 0, height);
     return {box.x, box.y, right - box.x, bottom - box.y};
 }
+
 
 }  // namespace
 
@@ -168,6 +170,25 @@ Healer::Shift Healer::follow(const Frame& from, const Frame& to, const Box& area
     return shift;
 }
 
+double Healer::badness(const Frame& from, const Frame& to, const Box& area, const Shift& shift, int step) const {
+    if (!shift.good) return 1e9;
+    return mismatch(from, to, area, int(std::lround(shift.x)), int(std::lround(shift.y)), step, nullptr);
+}
+
+// How an area moved from the frame before "index" to that frame. It is worked
+// out once and kept, because many frames need it.
+Healer::Shift Healer::stepInto(size_t index, const Box& area) {
+    Frame& to = frames_[index];
+    for (const auto& [box, shift] : to.steps) {
+        if (box.x == area.x && box.y == area.y && box.width == area.width && box.height == area.height) return shift;
+    }
+    const Frame& from = frames_[index - 1];
+    Shift step = follow(from, to, area, {0, 0, true}, std::max(8, int(40 * width_ / 1080.0)), true);
+    if (!step.good) step = {0, 0, true};
+    to.steps.emplace_back(area, step);
+    return step;
+}
+
 // How much detail an area has: the average distance from its average brightness.
 // It decides how close a match must be.
 double Healer::detailIn(const Frame& frame, const Box& area) const {
@@ -216,7 +237,7 @@ void Healer::searchTile(const Frame& frame, size_t index, const Box& tile,
         double change = 0;
         const double left = mismatch(frame, *to, around, wholeX, wholeY, 2, &change);
         // Two unrelated pictures differ by about 1.4 times the detail in them.
-        if (left > 2.5 + 0.7 * detail) continue;
+        if (left > 2.5 + 0.6 * detail) continue;
         drift = {shift.x - other.shift.x, shift.y - other.shift.y, true};
         drifted = steps;
 
@@ -229,7 +250,8 @@ void Healer::searchTile(const Frame& frame, size_t index, const Box& tile,
                 if (sx >= 0 && sy >= 0 && sx < width_ && sy < height_) {
                     const size_t f = size_t(fy) * width_ + fx, o = size_t(sy) * width_ + sx;
                     if (frame.trust[f] >= 150 && to->trust[o] >= 150) {
-                        error = std::min(60, std::abs(int(frame.picture[f]) - int(to->picture[o]) - int(change)));
+                        error = std::abs(int(frame.picture[f]) - int(to->picture[o]) - int(change));
+                        error = std::min(60, error);
                         count = 1;
                     }
                 }
@@ -279,6 +301,11 @@ void Healer::searchTile(const Frame& frame, size_t index, const Box& tile,
                 }
                 if (trust < 70) continue;
                 const size_t c = full + size_t(std::lround(sy) / 2) * (width_ / 2) + size_t(std::lround(sx) / 2);
+                // Text of the same brightness can still have the wrong colour.
+                const size_t mine = full + size_t(y / 2) * (width_ / 2) + size_t(x / 2);
+                const int colour = std::abs(int(to->picture[c]) - int(frame.picture[mine])) +
+                                   std::abs(int(to->picture[c + full / 4]) - int(frame.picture[mine + full / 4]));
+                if (colour > 60) continue;
                 const float sure = trust / 255.0f;
                 // Pixels that were fetched themselves count for much less than
                 // originals, or one mistake would spread from frame to frame.
@@ -308,21 +335,24 @@ void Healer::heal(size_t index) {
         // time, until the scene changes.
         std::vector<Other> found[2];
         const auto followAll = [&](int direction, std::vector<Other>& list) {
-            Shift path = {0, 0, true}, speed;
+            Shift path = {0, 0, true};
+            int missed = 0;
             for (int d = 1; d <= kLook; ++d) {
                 const long other = long(index) + direction * d;
                 if (other < 0 || other >= long(frames_.size())) break;
                 // Never look past a cut.
-                if (frames_[size_t(direction < 0 ? other + 1 : other)].startsScene) break;
+                const size_t later = size_t(direction < 0 ? other + 1 : other);
+                if (frames_[later].startsScene) break;
                 const Frame& to = frames_[size_t(other)];
-                const Shift guess = {path.x + speed.x, path.y + speed.y, true};
-                const int reach = d == 1 ? std::max(8, int(40 * unit)) : std::max(6, int(18 * unit));
-                const Shift now = follow(frame, to, wide, guess, reach, true);
-                if (!now.good) break;
-                const double left =
-                    mismatch(frame, to, wide, int(std::lround(now.x)), int(std::lround(now.y)), 3, nullptr);
-                if (left > 4 + 0.9 * detail) break;
-                speed = {now.x - path.x, now.y - path.y, true};
+                const Shift step = stepInto(later, wide);
+                const Shift guess = {path.x + direction * step.x, path.y + direction * step.y, true};
+                const Shift now = follow(frame, to, wide, guess, std::max(4, int(8 * unit)), true);
+                if (badness(frame, to, wide, now, 3) > 4 + 0.9 * detail) {
+                    // One blurred frame should not end the search.
+                    if (++missed > 2) break;
+                    path = guess;
+                    continue;
+                }
                 path = now;
                 list.push_back({&to, now, direction * d});
             }

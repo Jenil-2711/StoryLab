@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(storylab VERSION 0.3.1 LANGUAGES CXX)
+project(storylab VERSION 0.3.2 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -37,7 +37,7 @@ if(BUILD_TESTING)
   target_link_libraries(storylab_tests PRIVATE storylab_engine)
   # One entry per test, so ctest can run them at the same time.
   foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order removes-watermark brings-back-hidden-picture
-          leaves-no-ghost
+          leaves-no-ghost late-swap
           never-overwrites clear-errors command)
     add_test(NAME ${name} COMMAND storylab_tests $<TARGET_FILE:storylab> ${name})
   endforeach()

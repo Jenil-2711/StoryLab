@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <utility>
 #include <vector>
 
 #include "engine/watermark.h"
@@ -43,6 +44,7 @@ private:
         std::vector<std::vector<uint8_t>> guessed;
         std::vector<uint8_t> trust;             // per pixel: 255 = real, 0 = guess
         std::vector<int> shades;                // how many pixels of each shade
+        std::vector<std::pair<Box, Shift>> steps;  // how areas moved since the frame before
         bool startsScene = false;               // true: the video cuts here
         bool sourceOnly = false;
     };
@@ -51,6 +53,8 @@ private:
 
     double mismatch(const Frame& from, const Frame& to, const Box& area, int dx, int dy, int step, double* change) const;
     Shift follow(const Frame& from, const Frame& to, const Box& area, Shift start, int reach, bool coarseFirst) const;
+    double badness(const Frame& from, const Frame& to, const Box& area, const Shift& shift, int step) const;
+    Shift stepInto(size_t index, const Box& area);
     double detailIn(const Frame& frame, const Box& area) const;
     void searchTile(const Frame& frame, size_t area, const Box& tile,
                     const std::vector<Other>& others, std::vector<Find>& finds) const;

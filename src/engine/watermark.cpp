@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <functional>
 #include <numeric>
 
 // How the watermark is found
@@ -169,14 +170,22 @@ struct LogoPlace {
 
 LogoPlace findLogo(const LogoDrawing& logo, const std::vector<Strip>& strips) {
     LogoPlace best;
-    const size_t step = std::max<size_t>(1, strips.size() / 100);
+    const size_t step = std::max<size_t>(1, strips.size() / 120);
     const int rows = strips.front().height - logo.size;
+    std::vector<float> scores;
     for (int up = 0; up <= rows; ++up) {
         for (int left = 0; left <= 2 * kStripMargin; ++left) {
-            float total = 0;
-            int counted = 0;
-            for (size_t i = 0; i < strips.size(); i += step, ++counted) total += fit(logo, strips[i], left, up);
-            if (total / counted > best.score) best = {left, up, total / counted};
+            scores.clear();
+            for (size_t i = 0; i < strips.size(); i += step) scores.push_back(fit(logo, strips[i], left, up));
+            // Go by the frames where it fits best, because a side may only be
+            // used for a short time.
+            const size_t top = std::max<size_t>(3, scores.size() / 15);
+            if (scores.size() > top) {
+                std::nth_element(scores.begin(), scores.begin() + long(top), scores.end(), std::greater<float>());
+                scores.resize(top);
+            }
+            const float score = std::accumulate(scores.begin(), scores.end(), 0.0f) / scores.size();
+            if (score > best.score) best = {left, up, score};
         }
     }
     return best;
@@ -186,7 +195,7 @@ LogoPlace findLogo(const LogoDrawing& logo, const std::vector<Strip>& strips) {
 // odd frame does not cause a switch.
 std::vector<uint8_t> chooseSides(const std::vector<float> (&scores)[2]) {
     const size_t count = scores[0].size();
-    const float switchCost = 6;
+    const float switchCost = 2.5f;
     std::vector<uint8_t> cameFrom[2] = {std::vector<uint8_t>(count), std::vector<uint8_t>(count)};
     float total[2] = {0, 0};
     for (size_t i = 0; i < count; ++i) {
@@ -471,6 +480,25 @@ void fillIn(Patch& picture, const std::vector<uint8_t>& marks, float strictness 
     for (const auto& [i, value] : filled) picture.pixels[i] = value;
 }
 
+// Evens out the marked pixels, so that guesses beside each other agree. Pixels
+// that are not marked stay as they are and hold the edges in place.
+void smoothMarked(Patch& picture, const std::vector<uint8_t>& marks, int rounds) {
+    std::vector<float> next = picture.pixels;
+    for (int round = 0; round < rounds; ++round) {
+        for (int y = 1; y + 1 < picture.height; ++y) {
+            for (int x = 1; x + 1 < picture.width; ++x) {
+                if (!marks[size_t(y) * picture.width + x]) continue;
+                float total = 0;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) total += picture.at(x + dx, y + dy) * float((2 - std::abs(dx)) * (2 - std::abs(dy)));
+                }
+                next[size_t(y) * picture.width + x] = total / 16;
+            }
+        }
+        picture.pixels = next;
+    }
+}
+
 // A soft blur, used to work out the shadow from the shape that casts it.
 std::vector<float> blur(const std::vector<float>& from, int width, int height, double size) {
     const int reach = int(3 * size) + 1;
@@ -574,7 +602,7 @@ std::optional<Watermark> findWatermark(const FrameSource& source) {
     Stream video(source.readCommand("gray"), Stream::Direction::FromProgram);
     for (size_t n = 0; video.read(frame.data(), frame.size()) == frame.size(); ++n) {
         for (int side = 0; side < 2; ++side) strips[side].push_back(cutStrip(frame.data(), width, height, side, logo.size));
-        if (n % sampleStep == 0) samples.emplace_back(n, frame);
+        if (n % sampleStep == 0 || n + 3 >= source.frames) samples.emplace_back(n, frame);
     }
     if (video.finish() != 0 || strips[0].empty()) {
         throw Error("Could not read the pictures in this video: " + source.file.string());
@@ -609,20 +637,44 @@ std::optional<Watermark> findWatermark(const FrameSource& source) {
         if (settled) steadyFrames[watermark.spotAtFrame[n]].push_back(&picture);
     }
     if (steadyFrames[0].empty() && steadyFrames[1].empty()) return std::nullopt;
+    // If the reel ends just after a switch, one side has no settled frames. Its
+    // last frames still show where the logo and handle are.
+    for (int side = 0; side < 2; ++side) {
+        if (!steadyFrames[side].empty()) continue;
+        for (auto sample = samples.rbegin(); sample != samples.rend() && steadyFrames[side].size() < 3; ++sample) {
+            if (watermark.spotAtFrame[sample->first] != side) break;
+            steadyFrames[side].push_back(&sample->second);
+        }
+    }
 
     // The logo and handle look the same on both sides. Each side uses its own
     // shape if the video behind it was dark enough to measure it well.
     // Otherwise it borrows the shape from the other side.
-    const auto usable = [&](int side) { return steadyFrames[side].size() >= 5 || steadyFrames[1 - side].empty(); };
+    const auto usable = [&](int side) { return steadyFrames[side].size() >= 5 || steadyFrames[1 - side].size() < 5; };
     Box logoBox[2], text[2];
     Patch steadyLogo[2], steadyText[2];
     Shape logoShape[2], textShape[2];
     const double toPixels = kStripUnit * unit;
     const int half = int(std::ceil((kLogoHalf + 6) * unit));
     for (int side = 0; side < 2; ++side) {
-        const double x = kLogoAcross[side] * unit + (places[side].left - kStripMargin) * toPixels;
-        const double y = (places[side].up + logo.size / 2.0) * toPixels;
-        logoBox[side] = {int(std::lround(x)) - half, int(std::lround(y)) - half, 2 * half, 2 * half};
+        double x = kLogoAcross[side] * unit + (places[side].left - kStripMargin) * toPixels;
+        double y = (places[side].up + logo.size / 2.0) * toPixels;
+        const auto boxAround = [&] { return Box{int(std::lround(x)) - half, int(std::lround(y)) - half, 2 * half, 2 * half}; };
+        logoBox[side] = boxAround();
+        if (!steadyFrames[side].empty()) {
+            // The place is only known roughly so far. Pin it down to the pixel.
+            Patch drawing = makePatch(2 * half, 2 * half);
+            for (int yy = 0; yy < 2 * half; ++yy) {
+                for (int xx = 0; xx < 2 * half; ++xx) {
+                    drawing.at(xx, yy) = onLogo((xx + 0.5 - half) / unit, (yy + 0.5 - half) / unit, 0);
+                }
+            }
+            steadyLogo[side] = steadyBrightness(steadyFrames[side], width, height, logoBox[side]);
+            const Offset offset = bestOffset(drawing, steadyLogo[side], 4);
+            x += offset.x;
+            y += offset.y;
+            logoBox[side] = boxAround();
+        }
         text[side] = textBox(side, x, y, kTextTop, kTextBottom, unit);
         if (steadyFrames[side].empty()) continue;
 
@@ -646,7 +698,7 @@ std::optional<Watermark> findWatermark(const FrameSource& source) {
         return shapes[1].backdrop < shapes[0].backdrop ? 1 : 0;
     };
     const int bestLogo = better(logoShape), bestText = better(textShape);
-    const bool both = steadyFrames[0].size() >= 5 && steadyFrames[1].size() >= 5;
+    const bool both = !steadyFrames[0].empty() && !steadyFrames[1].empty();
     const Alignment aligned = both ? alignHandles(steadyText[0], steadyText[1], unit) : Alignment();
     for (int side = 0; side < 2; ++side) {
         WatermarkSpot spot;
@@ -665,7 +717,7 @@ std::optional<Watermark> findWatermark(const FrameSource& source) {
         } else if (aligned.score > 0.3) {
             const int across = side == 0 ? aligned.shift : -aligned.shift;
             const Patch moved = shifted(textShape[bestText].white, across);
-            const Offset offset = bestOffset(moved, steadyText[side], 2);
+            const Offset offset = bestOffset(moved, steadyText[side], 5);
             spot.handle = makeLayer(moved, text[side].x + offset.x, text[side].y + offset.y, 6, 0.127, unit);
         } else if (!steadyFrames[side].empty()) {
             spot.handle = makeLayer(textShape[side].white, text[side].x, text[side].y, 6, 0.127, unit);
@@ -923,6 +975,7 @@ void uncover(uint8_t* plane, int width, const Box& box, const std::vector<float>
     Patch filled = seen;
     // Differences in colour are smaller numbers than differences in brightness.
     fillIn(filled, kinds, colour ? 500 : 130);
+    smoothMarked(filled, kinds, 3);
     if (!colour) removeGhost(seen, filled, kinds, fullThrough, std::max(6, width / 70));
     for (int y = 0; y < box.height; ++y) {
         for (int x = 0; x < box.width; ++x) {
@@ -933,7 +986,7 @@ void uncover(uint8_t* plane, int width, const Box& box, const std::vector<float>
                 // The more of the picture shows through, the more we trust it.
                 // Colour is stored too coarsely to trust near a thin line.
                 const float clear = through[i] * through[i];
-                const float doubt = kinds[i] == kBeside ? 0.35f : kinds[i] == kEdge ? 1.0f : 0.05f;
+                const float doubt = kinds[i] == kBeside ? 0.35f : kinds[i] == kEdge ? 1.0f : 0.3f;
                 trust = colour ? 0 : clear / (clear + doubt);
             }
             const float value = filled.pixels[i] + trust * (seen.pixels[i] - filled.pixels[i]);
@@ -1173,12 +1226,14 @@ std::vector<Mask> removeWatermark(const Watermark& watermark, size_t frame, uint
             if (strength > 0.03f) addLayer(cover, layer, down, strength);
         };
 
+        Box carried;
         if (logoArriving) {
             const int inset = int(15 * unit);
             const Box& logo = spot.logo.box;
             const Box hole = clip({(logo.x + inset) & ~1, (logo.y + inset) & ~1, (logo.width - 2 * inset + 1) & ~1,
                                    (logo.height - 2 * inset + 1) & ~1}, width, height);
-            if (!carryForward(before, picture, width, height, hole, unit)) {
+            carried = carryForward(before, picture, width, height, hole, unit) ? hole : Box();
+            if (carried.width == 0) {
                 for (int y = 0; y < hole.height; ++y) {
                     for (int x = 0; x < hole.width; ++x) {
                         const size_t i = size_t(hole.y + y - box.y) * box.width + hole.x + x - box.x;
@@ -1217,6 +1272,10 @@ std::vector<Mask> removeWatermark(const Watermark& watermark, size_t frame, uint
         Mask guess = {box, sortPixels(cover.fullThrough, box.width, box.height, 0.08f)};
         const std::vector<uint8_t> plain = smoothPlainAreas(picture, width, box, cover.fullThrough, 8, unit);
         for (size_t i = 0; i < plain.size(); ++i) guess.pixels[i] = guess.pixels[i] != kClear && !plain[i];
+        // What was carried forward may lag behind a moving picture.
+        for (int y = carried.y; y < carried.y + carried.height; ++y) {
+            std::fill_n(guess.pixels.begin() + long(y - box.y) * box.width + carried.x - box.x, carried.width, uint8_t(1));
+        }
         guesses.push_back(std::move(guess));
 
         // The colour planes are half as wide and half as tall. White has no

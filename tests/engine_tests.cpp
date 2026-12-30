@@ -160,12 +160,13 @@ void drawWatermark(const fs::path& file) {
             if ((corner <= 9 && corner >= 6) || (ring <= 8.5 && ring >= 5.5) || dot) paint(x, y);
         }
     }
-    // Letters: an upright line each, with bars at different heights.
+    // Letters: an upright line each, with bars at different heights, so that
+    // no two are alike.
     for (int letter = 0; letter < 9; ++letter) {
         const int left = 1 + letter * 12;
         for (int y = 53; y < 64; ++y) {
             for (int x = 0; x < 8; ++x) {
-                if (x < 3 || (y - 53 + letter * 3) % 9 < 2) paint(left + x, y);
+                if (x < 3 || (y - 53 + letter * letter) % (5 + letter % 4) < 2) paint(left + x, y);
             }
         }
     }
@@ -188,7 +189,8 @@ double difference(const fs::path& a, const fs::path& b, const std::string& area)
 
 // Draws the same clip with and without a watermark. Like Instagram's, its logo
 // comes first, then the handle, and it swaps sides later on.
-void makeMarkedClips(const fs::path& folder, const std::string& picture, const std::string& quality) {
+void makeMarkedClips(const fs::path& folder, const std::string& picture, const std::string& quality,
+                     const std::string& swapAt = "2.99") {
     const fs::path mark = folder / "mark.pam";
     drawWatermark(mark);
     const std::vector<std::string> save = {"-frames:v", "150", "-c:v", "libx264", "-crf", quality, "-preset", "veryfast",
@@ -199,10 +201,10 @@ void makeMarkedClips(const fs::path& folder, const std::string& picture, const s
                   {"-loop", "1", "-framerate", "30", "-i", ffmpegPath(mark), "-filter_complex",
                    "[1]split[a][b];[b]split[logo][text];"
                    "[logo]crop=32:32:0:0[logo];[text]crop=120:12:0:52[text];"
-                   "[0][logo]overlay=470:230:enable='between(t,0.13,2.99)'[v];"
+                   "[0][logo]overlay=470:230:enable='between(t,0.13," + swapAt + ")'[v];"
                    "[text]fade=in:st=0.83:d=0.17:alpha=1[text];"
-                   "[v][text]overlay=x=393:y='284+13*clip(1-(t-0.867)/0.167,0,1)':enable='between(t,0.83,2.99)'[v];"
-                   "[v][a]overlay=65:635:enable='gte(t,2.99)'"});
+                   "[v][text]overlay=x=393:y='282+13*clip(1-(t-0.867)/0.167,0,1)':enable='between(t,0.83," + swapAt + ")'[v];"
+                   "[v][a]overlay=65:635:enable='gte(t," + swapAt + ")'"});
     first.insert(first.end(), save.begin(), save.end());
     second.insert(second.end(), save.begin(), save.end());
     first.push_back(ffmpegPath(folder / "plain.mp4"));
@@ -252,8 +254,8 @@ void testBringsBackHiddenPicture(const fs::path& folder) {
 }
 
 // On black, even a very faint leftover shows once the screen is bright enough.
-void testLeavesNoGhost(const fs::path& folder) {
-    makeMarkedClips(folder, "color=black:s=540x960:r=30:d=5", "28");
+void checkNothingLeftOnBlack(const fs::path& folder, const std::string& swapAt) {
+    makeMarkedClips(folder, "color=black:s=540x960:r=30:d=5", "28", swapAt);
     const CleanResult result = cleanReel(folder / "marked.mp4", {});
     check(result.watermarkRemoved, "watermark removed from black");
     const std::string pixels = run({"ffmpeg", "-v", "error", "-i", ffmpegPath(result.output), "-pix_fmt", "gray", "-f",
@@ -263,6 +265,11 @@ void testLeavesNoGhost(const fs::path& folder) {
     for (char pixel : pixels) visible += uint8_t(pixel) > 3;
     check(visible < 150, "nothing left on black: " + std::to_string(visible) + " pixels in 150 frames");
 }
+
+void testLeavesNoGhost(const fs::path& folder) { checkNothingLeftOnBlack(folder, "2.99"); }
+
+// The watermark may swap sides just before the reel ends.
+void testLateSwap(const fs::path& folder) { checkNothingLeftOnBlack(folder, "4.69"); }
 
 void testNeverOverwrites(const fs::path& folder) {
     const fs::path file = folder / "my brother's reel \"1\".mp4";  // awkward names must work too
@@ -329,6 +336,7 @@ int main(int argc, char** argv) {
         {"removes-watermark", testRemovesWatermark},
         {"brings-back-hidden-picture", testBringsBackHiddenPicture},
         {"leaves-no-ghost", testLeavesNoGhost},
+        {"late-swap", testLateSwap},
         {"never-overwrites", testNeverOverwrites},
         {"clear-errors", testClearErrors},
         {"command", [&](const fs::path& folder) { testCommand(folder, storylab); }},

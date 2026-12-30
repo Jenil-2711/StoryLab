@@ -23,3 +23,6 @@ All notable changes are listed here. The longer story of each change, including 
 - A faint ghost of the watermark could be seen on black areas with the screen brightness up.
 - The handle could flash for one frame as it first appeared.
 - A coloured glow where a scrolling song name touched the edge of the picture.
+- Wrong pieces were pasted in when the picture scrolled very fast.
+- The watermark stayed visible if it swapped sides just before the end of a reel.
+- The area under the logo lagged behind a moving picture while the logo popped up.
