@@ -186,29 +186,33 @@ double difference(const fs::path& a, const fs::path& b, const std::string& area)
     return total / one.size();
 }
 
-void testRemovesWatermark(const fs::path& folder) {
-    // The same moving picture with and without a watermark. Like Instagram's,
-    // its logo comes first, then the handle, and it swaps sides later on.
-    const fs::path plain = folder / "plain.mp4", marked = folder / "marked.mp4", mark = folder / "mark.pam";
+// Draws the same clip with and without a watermark. Like Instagram's, its logo
+// comes first, then the handle, and it swaps sides later on.
+void makeMarkedClips(const fs::path& folder, const std::string& picture, const std::string& quality) {
+    const fs::path mark = folder / "mark.pam";
     drawWatermark(mark);
-    const std::string moving = "mandelbrot=s=540x960:r=30:start_scale=2:end_scale=0.4:end_pts=150";
-    const std::vector<std::string> save = {"-frames:v", "150", "-c:v", "libx264", "-crf", "12", "-preset", "veryfast",
+    const std::vector<std::string> save = {"-frames:v", "150", "-c:v", "libx264", "-crf", quality, "-preset", "veryfast",
                                            "-pix_fmt", "yuv420p"};
-    std::vector<std::string> first = {"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", moving};
+    std::vector<std::string> first = {"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", picture};
     std::vector<std::string> second = first;
     second.insert(second.end(),
-                  {"-i", ffmpegPath(mark), "-filter_complex",
+                  {"-loop", "1", "-framerate", "30", "-i", ffmpegPath(mark), "-filter_complex",
                    "[1]split[a][b];[b]split[logo][text];"
                    "[logo]crop=32:32:0:0[logo];[text]crop=120:12:0:52[text];"
                    "[0][logo]overlay=470:230:enable='between(t,0.13,2.99)'[v];"
-                   "[v][text]overlay=393:284:enable='between(t,0.95,2.99)'[v];"
+                   "[text]fade=in:st=0.83:d=0.17:alpha=1[text];"
+                   "[v][text]overlay=x=393:y='284+13*clip(1-(t-0.867)/0.167,0,1)':enable='between(t,0.83,2.99)'[v];"
                    "[v][a]overlay=65:635:enable='gte(t,2.99)'"});
     first.insert(first.end(), save.begin(), save.end());
     second.insert(second.end(), save.begin(), save.end());
-    first.push_back(ffmpegPath(plain));
-    second.push_back(ffmpegPath(marked));
+    first.push_back(ffmpegPath(folder / "plain.mp4"));
+    second.push_back(ffmpegPath(folder / "marked.mp4"));
     if (run(first).exitCode != 0 || run(second).exitCode != 0) throw std::runtime_error("ffmpeg could not draw the clips");
+}
 
+void testRemovesWatermark(const fs::path& folder) {
+    makeMarkedClips(folder, "mandelbrot=s=540x960:r=30:start_scale=2:end_scale=0.4:end_pts=150", "12");
+    const fs::path plain = folder / "plain.mp4", marked = folder / "marked.mp4";
     const VideoInfo info = readVideoInfo(marked);
     const auto found = findWatermark(FrameSource::open(marked, info, info.frameTimes.size()));
     check(found.has_value(), "watermark found");
@@ -230,6 +234,19 @@ void testRemovesWatermark(const fs::path& folder) {
     CleanOptions keep;
     keep.keepWatermark = true;
     check(!cleanReel(marked, keep).cleaned, "--keep-watermark leaves it alone");
+}
+
+// On black, even a very faint leftover shows once the screen is bright enough.
+void testLeavesNoGhost(const fs::path& folder) {
+    makeMarkedClips(folder, "color=black:s=540x960:r=30:d=5", "28");
+    const CleanResult result = cleanReel(folder / "marked.mp4", {});
+    check(result.watermarkRemoved, "watermark removed from black");
+    const std::string pixels = run({"ffmpeg", "-v", "error", "-i", ffmpegPath(result.output), "-pix_fmt", "gray", "-f",
+                                    "rawvideo", "-"}).output;
+    check(pixels.size() == size_t(540) * 960 * 150, "every frame can be read");
+    size_t visible = 0;
+    for (char pixel : pixels) visible += uint8_t(pixel) > 3;
+    check(visible < 150, "nothing left on black: " + std::to_string(visible) + " pixels in 150 frames");
 }
 
 void testNeverOverwrites(const fs::path& folder) {
@@ -295,6 +312,7 @@ int main(int argc, char** argv) {
         {"leaves-other-reels-alone", testLeavesOtherReelsAlone},
         {"frames-out-of-order", testFramesStoredOutOfOrder},
         {"removes-watermark", testRemovesWatermark},
+        {"leaves-no-ghost", testLeavesNoGhost},
         {"never-overwrites", testNeverOverwrites},
         {"clear-errors", testClearErrors},
         {"command", [&](const fs::path& folder) { testCommand(folder, storylab); }},

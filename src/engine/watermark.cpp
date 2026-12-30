@@ -413,8 +413,8 @@ double share(const std::vector<uint8_t>& marks) {
 // both ways along eight lines until we meet real picture. Where the two ends of
 // a line look alike, the line most likely runs along an edge or across a plain
 // area, so it counts for much more. This keeps edges sharp where a simple blur
-// would smear them.
-void fillIn(Patch& picture, const std::vector<uint8_t>& marks) {
+// would smear them. "strictness" says how much a difference counts.
+void fillIn(Patch& picture, const std::vector<uint8_t>& marks, float strictness = 40) {
     const int directions[8][2] = {{1, 0}, {0, 1}, {1, 1}, {1, -1}, {2, 1}, {2, -1}, {1, 2}, {1, -2}};
     const int width = picture.width, height = picture.height;
     const auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < width && y < height; };
@@ -455,7 +455,7 @@ void fillIn(Patch& picture, const std::vector<uint8_t>& marks) {
                 if (one.found && two.found) {
                     const float length = one.distance + two.distance;
                     value = (one.value * two.distance + two.value * one.distance) / length;
-                    const float cost = length * (1 + std::abs(one.value - two.value) * 40);
+                    const float cost = length * (1 + std::abs(one.value - two.value) * strictness);
                     weight = 1 / (cost * cost);
                 } else if (one.found || two.found) {
                     const End& end = one.found ? one : two;
@@ -800,15 +800,19 @@ float measureStrength(const Layer& layer, int down, float expected, const uint8_
     return float(std::clamp((match + trust * expected) / (size + trust), 0.0, 1.0));
 }
 
-// How well a layer matches the frame when moved down by some pixels.
+// How well a layer matches the frame when moved down by some pixels. It compares
+// the steps from each pixel to the next one across, because letters have many
+// and the straight top or bottom edge of a picture has none.
 float matchAt(const Layer& layer, int down, const uint8_t* picture, int width, int height) {
     double sumA = 0, sumB = 0, sumAA = 0, sumBB = 0, sumAB = 0, n = 0;
     for (int y = 0; y < layer.box.height; ++y) {
         const int py = layer.box.y + y + down;
-        for (int x = 0; x < layer.box.width; ++x) {
+        for (int x = 0; x + 1 < layer.box.width; ++x) {
             const int px = layer.box.x + x;
-            if (px < 0 || py < 0 || px >= width || py >= height) continue;
-            const double a = layer.white[size_t(y) * layer.box.width + x], b = fromVideo(picture[size_t(py) * width + px]);
+            if (px < 0 || py < 0 || px + 1 >= width || py >= height) continue;
+            const float* from = &layer.white[size_t(y) * layer.box.width + x];
+            const uint8_t* seen = &picture[size_t(py) * width + px];
+            const double a = from[1] - from[0], b = (seen[1] - seen[0]) / 219.0;
             sumA += a;
             sumB += b;
             sumAA += a * a;
@@ -819,7 +823,7 @@ float matchAt(const Layer& layer, int down, const uint8_t* picture, int width, i
     }
     if (n == 0) return 0;
     const double spread = std::sqrt(std::max(0.0, sumAA - sumA * sumA / n) * std::max(0.0, sumBB - sumB * sumB / n));
-    return float((sumAB - sumA * sumB / n) / (spread + 0.001 * n));
+    return float((sumAB - sumA * sumB / n) / (spread + 0.0001 * n));
 }
 
 // How far we can believe what we work out for a pixel.
@@ -917,7 +921,8 @@ void uncover(uint8_t* plane, int width, const Box& box, const std::vector<float>
         }
     }
     Patch filled = seen;
-    fillIn(filled, kinds);
+    // Differences in colour are smaller numbers than differences in brightness.
+    fillIn(filled, kinds, colour ? 500 : 130);
     if (!colour) removeGhost(seen, filled, kinds, fullThrough, std::max(6, width / 70));
     for (int y = 0; y < box.height; ++y) {
         for (int x = 0; x < box.width; ++x) {
@@ -934,6 +939,108 @@ void uncover(uint8_t* plane, int width, const Box& box, const std::vector<float>
             const float value = filled.pixels[i] + trust * (seen.pixels[i] - filled.pixels[i]);
             plane[size_t(box.y + y) * width + box.x + x] =
                 uint8_t(std::clamp(std::lround(value * scale + zero), 0L, 255L));
+        }
+    }
+}
+
+// Where the picture around the watermark is plain, such as black bars or a flat
+// colour, there is no detail to bring back. What is left there is only noise,
+// too faint to notice on a dim screen but visible on a bright one. So those
+// areas are given the plain colour of the picture around them.
+//
+// This is decided for small tiles, and blended between them.
+void smoothPlainAreas(uint8_t* plane, int width, const Box& box, const std::vector<float>& fullThrough, int tile,
+                      double unit) {
+    const int across = (box.width + tile - 1) / tile, down = (box.height + tile - 1) / tile;
+    const auto value = [&](int x, int y) -> uint8_t& { return plane[size_t(box.y + y) * width + box.x + x]; };
+    const auto open = [&](int x, int y) { return fullThrough[size_t(y) * box.width + x]; };
+    std::vector<float> plain(size_t(across) * down), colour(plain.size());
+    const int reach = std::max(8, int(44 * unit));
+
+    for (int ty = 0; ty < down; ++ty) {
+        for (int tx = 0; tx < across; ++tx) {
+            // Look at a square around this tile, and at a flat and a tall strip.
+            // Next to a straight edge, a strip along it is plain when the square
+            // is not.
+            const int shapes[3][2] = {{1, 1}, {5, 0}, {0, 5}};
+            float same = 0;
+            int middle = 0;
+            for (const auto& shape : shapes) {
+                int seen[256] = {0}, count = 0;
+                for (int y = std::max(0, (ty - shape[1]) * tile); y < std::min(box.height, (ty + shape[1] + 1) * tile); ++y) {
+                    for (int x = std::max(0, (tx - shape[0]) * tile); x < std::min(box.width, (tx + shape[0] + 1) * tile); ++x) {
+                        if (open(x, y) < 0.9f) continue;
+                        ++seen[value(x, y)];
+                        ++count;
+                    }
+                }
+                if (count < 12) continue;
+                int usual = 0;
+                for (int total = seen[0]; total * 2 < count; total += seen[usual]) ++usual;
+                int close = 0;
+                for (int v = std::max(0, usual - 5); v <= std::min(255, usual + 5); ++v) close += seen[v];
+                const float enough = &shape == &shapes[0] ? 0.75f : 0.9f;
+                const float plainness = std::clamp((float(close) / count - enough) / (0.92f - enough + 0.05f), 0.0f, 1.0f);
+                if (plainness > same) {
+                    same = plainness;
+                    middle = usual;
+                }
+                if (same >= 1) break;
+            }
+            if (same <= 0) continue;
+
+            // The exact colour comes from further out, clear of the watermark.
+            int far[11] = {0}, found = 0;
+            const int cx = tx * tile + tile / 2, cy = ty * tile + tile / 2;
+            for (int y = std::max(0, cy - reach); y < std::min(box.height, cy + reach); y += 2) {
+                for (int x = std::max(0, cx - reach); x < std::min(box.width, cx + reach); x += 2) {
+                    const int offset = int(value(x, y)) - middle + 5;
+                    if (open(x, y) < 0.997f || offset < 0 || offset > 10) continue;
+                    ++far[offset];
+                    ++found;
+                }
+            }
+            if (found < 20) continue;
+            plain[size_t(ty) * across + tx] = same;
+            int half = 0;
+            for (int total = far[0]; total * 2 < found; total += far[half]) ++half;
+            colour[size_t(ty) * across + tx] = float(middle - 5 + half);
+        }
+    }
+
+    std::vector<uint8_t> before(size_t(box.width) * box.height);
+    for (int y = 0; y < box.height; ++y) std::copy_n(&value(0, y), box.width, before.begin() + long(y) * box.width);
+    // Real detail is more than a lone speck: its neighbours differ as well.
+    const auto isDetail = [&](int x, int y, float base) {
+        int different = 0;
+        for (int yy = std::max(0, y - 1); yy <= std::min(box.height - 1, y + 1); ++yy) {
+            for (int xx = std::max(0, x - 1); xx <= std::min(box.width - 1, x + 1); ++xx) {
+                different += open(xx, yy) > 0.9f && std::abs(before[size_t(yy) * box.width + xx] - base) > 7;
+            }
+        }
+        return different >= 4;
+    };
+    for (int y = 0; y < box.height; ++y) {
+        for (int x = 0; x < box.width; ++x) {
+            const float fx = (x + 0.5f) / tile - 0.5f, fy = (y + 0.5f) / tile - 0.5f;
+            const int x0 = int(std::floor(fx)), y0 = int(std::floor(fy));
+            float weight = 0, mixed = 0;
+            for (int cornerY = 0; cornerY < 2; ++cornerY) {
+                for (int cornerX = 0; cornerX < 2; ++cornerX) {
+                    const int tx = std::clamp(x0 + cornerX, 0, across - 1), ty = std::clamp(y0 + cornerY, 0, down - 1);
+                    // Do not let a colour spread across the edge of a picture.
+                    if (std::abs(colour[size_t(ty) * across + tx] - value(x, y)) > 40) continue;
+                    const float part = (cornerX ? fx - x0 : 1 - fx + x0) * (cornerY ? fy - y0 : 1 - fy + y0) *
+                                       plain[size_t(ty) * across + tx];
+                    weight += part;
+                    mixed += part * colour[size_t(ty) * across + tx];
+                }
+            }
+            if (weight <= 0) continue;
+            uint8_t& pixel = value(x, y);
+            mixed /= weight;
+            if (open(x, y) > 0.9f && std::abs(pixel - mixed) > 7 && isDetail(x, y, mixed)) continue;
+            pixel = uint8_t(std::clamp(std::lround(pixel + weight * (mixed - pixel)), 0L, 255L));
         }
     }
 }
@@ -1029,7 +1136,7 @@ void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture,
         if (textShown && seconds < kTextSettled) box.height += slide;
         // Leave a margin so there is real picture on every side, and start on
         // an even pixel because the colour planes are half size.
-        const int room = int(std::ceil(6 * unit)) + 2;
+        const int room = int(std::ceil(20 * unit)) + 2;
         box = clip({(box.x - room) & ~1, (box.y - room) & ~1, (box.width + 2 * room + 3) & ~1,
                     (box.height + 2 * room + 3) & ~1}, width, height);
         if (box.width == 0 || box.height == 0) continue;
@@ -1101,6 +1208,7 @@ void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture,
         }
 
         uncover(picture, width, box, cover.white, cover.through, cover.fullThrough, false);
+        smoothPlainAreas(picture, width, box, cover.fullThrough, 8, unit);
 
         // The colour planes are half as wide and half as tall. White has no
         // colour, so it only makes the colours weaker.
@@ -1119,8 +1227,10 @@ void removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture,
         const std::vector<float> none(size_t(small.width) * small.height);
         const std::vector<float> through = halved(cover.through), fullThrough = halved(cover.fullThrough);
         const size_t full = size_t(width) * height;
-        uncover(picture + full, width / 2, small, none, through, fullThrough, true);
-        uncover(picture + full + full / 4, width / 2, small, none, through, fullThrough, true);
+        for (uint8_t* plane : {picture + full, picture + full + full / 4}) {
+            uncover(plane, width / 2, small, none, through, fullThrough, true);
+            smoothPlainAreas(plane, width / 2, small, fullThrough, 4, unit / 2);
+        }
     }
     remember();
 }

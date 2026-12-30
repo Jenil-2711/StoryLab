@@ -33,7 +33,7 @@ if(BUILD_TESTING)
   target_compile_options(storylab_tests PRIVATE -Wall -Wextra)
   target_link_libraries(storylab_tests PRIVATE storylab_engine)
   # One entry per test, so ctest can run them at the same time.
-  foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order removes-watermark
+  foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order removes-watermark leaves-no-ghost
           never-overwrites clear-errors command)
     add_test(NAME ${name} COMMAND storylab_tests $<TARGET_FILE:storylab> ${name})
   endforeach()
