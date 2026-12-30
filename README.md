@@ -1,12 +1,32 @@
-# StoryLab
+<h1 align="center">StoryLab</h1>
 
-A desktop app for editing reels and short videos. Its first feature cleans saved Instagram Reels: it cuts off the end card (the Instagram logo and sound at the very end) and removes the handle watermark.
+<p align="center">Saved a reel to show someone, but the end card and watermark spoil it?<br>One command gives you just the video.</p>
 
-StoryLab is in its early stages. Today it is a command that cleans one reel at a time. The app window comes later.
+<p align="center"><b>For Mac and Linux · Free and open source · Everything stays on your computer</b></p>
+
+<p align="center">
+<img src="https://img.shields.io/badge/version-0.3.2-6f9a63" alt="Version 0.3.2">
+<img src="https://img.shields.io/badge/C%2B%2B-17-d9874a" alt="C++17">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c9a94f" alt="MIT license"></a>
+</p>
+
+<p align="center"><a href="#install">Install</a> · <a href="#use-it">Use it</a> · <a href="#how-it-works">How it works</a> · <a href="#whats-next">What's next</a> · <a href="#read-more">Read more</a></p>
 
 ## Why I made it
 
 I save a lot of motivational and edit-style reels to show my little brother. Every download ends with the same end card and carries a watermark, which spoils them. I wanted a simple tool that fixes that, so I built one, and it is growing into a small video editor.
+
+## Install
+
+On a Mac, with [Homebrew](https://brew.sh):
+
+```bash
+xcode-select --install
+brew install cmake ffmpeg
+git clone https://github.com/Jenil-2711/StoryLab.git
+cd StoryLab
+cmake -S . -B build && cmake --build build
+```
 
 ## Use it
 
@@ -14,7 +34,7 @@ I save a lot of motivational and edit-style reels to show my little brother. Eve
 ./build/storylab clean reel.mp4
 ```
 
-This cuts off the end card, removes the watermark and saves `reel_clean.mp4` next to the original. The original is never changed. If there is nothing to clean, StoryLab says so and makes no new file.
+The clean copy is saved as `reel_clean.mp4` next to the original. The original is never changed.
 
 | Command | What it does |
 |---|---|
@@ -24,62 +44,27 @@ This cuts off the end card, removes the watermark and saves `reel_clean.mp4` nex
 | `storylab clean reel.mp4 -o new.mp4` | Choose the name of the new file |
 | `storylab info reel.mp4` | Show length, size, frame rate and sound |
 
-## Build
+## How it works
 
-Needs a Mac or Linux computer with a C++17 compiler, CMake and ffmpeg (5.1 or newer). On a Mac:
+1. **End card:** it finds the frozen last picture with the logo on top, and cuts exactly there.
+2. **Watermark:** it finds the logo and handle, and follows them as they fade and swap sides.
+3. **What was hidden:** the picture behind the watermark usually moves, so the hidden part can be seen a moment earlier or later. Those real pixels are put back.
 
-```bash
-xcode-select --install
-brew install cmake ffmpeg
-```
+**Where it is not perfect:** if nothing moves, two things move differently, or the picture scrolls very fast, thin lines are filled in from the picture beside them, and a faint trace can remain.
 
-Then:
+## What's next
 
-```bash
-cmake -S . -B build
-cmake --build build
-./build/storylab --help
-```
+An app window with a one-press **Quick Clean** button. After that a timeline, text, music and effects. The whole plan is in the [roadmap](docs/progress/ROADMAP.md).
 
-To run the tests:
+## Read more
 
-```bash
-ctest --test-dir build --output-on-failure --parallel 3
-```
-
-## How the code is organised
-
-| Where | What it does |
+| To build it | About the project |
 |---|---|
-| `src/main.cpp` | The command: reads what you typed and shows the result |
-| `src/engine/clean.cpp` | Runs the cleaning from start to finish and saves the new file |
-| `src/engine/end_card.cpp` | Finds the end card |
-| `src/engine/watermark.cpp` | Finds the watermark and takes it off each frame |
-| `src/engine/healer.cpp` | Brings back hidden pixels from nearby frames |
-| `src/engine/frames.cpp`, `video_info.cpp`, `process.cpp` | Read videos and run ffmpeg |
-| `tests/` | Automatic tests, using small clips drawn on the spot |
-
-The app window will use the same engine as the command.
-
-## Plan
-
-- [x] Cut the end card automatically
-- [x] Remove the handle watermark automatically
-- [ ] An app window with a one-press Quick Clean button
-- [ ] Clean several reels in one go
-- [ ] A timeline: trim, split, reorder and join clips
-- [ ] Text, music and fades
-- [ ] Speed, filters and transitions
-- [ ] An installer and version 1.0
-
-## Honest limits
-
-A simple editor for reels, not a professional studio. StoryLab brings back what the watermark hid by looking at nearby frames, where the picture has moved and the hidden part can be seen. If nothing moves, two things move differently, or the picture scrolls very fast, it has to fill in thin lines from the picture beside them, and a faint trace can remain.
+| [Development](docs/DEVELOPMENT.md) | [Progress](docs/progress/): every change, bug and lesson |
+| [Changelog](CHANGELOG.md) | [Roadmap](docs/progress/ROADMAP.md) |
 
 ## Personal use
 
-For tidying reels you saved for yourself and your family. Please keep creators' credit when you share their work.
+StoryLab is for reels you saved for yourself and your family. Please keep creators' credit when you share their work.
 
-## Notes on the journey
-
-The story of each change, with mistakes and what was learned, is in [`improvements/`](improvements/). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
+Released under the [MIT license](LICENSE).

@@ -1,6 +1,10 @@
-# Improvements
+# Progress
 
-One note per change: what happened, what was tried, what was learned.
+StoryLab grows in small steps: something is built, tried on real reels, and what looks wrong is tracked down and fixed. Each entry says why, what was built, what went wrong, how it was checked and what was learned.
+
+It is built by its author with AI help (Claude). The author runs every version on a real Mac and reports what looks wrong. Most of the fixes below started that way.
+
+Newest entry last. What comes next is in [ROADMAP.md](ROADMAP.md).
 
 | # | Change | Kind |
 |---|--------|------|

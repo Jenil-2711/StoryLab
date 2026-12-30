@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes are listed here, newest first. The longer story of each change, including bugs and what was learned, is in [`improvements/`](improvements/).
+All notable changes are listed here, newest first. The longer story of each change, including bugs and what was learned, is in [`docs/progress/`](docs/progress/).
 
 ## [0.3.2] - 2026-12-30
 
