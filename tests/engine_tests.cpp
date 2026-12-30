@@ -1,0 +1,370 @@
+// Tests for the engine and the command. The clips are drawn by ffmpeg while
+// the tests run, so no real reels are needed. Run with: ctest --test-dir build
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <iterator>
+#include <string>
+#include <vector>
+
+#include <unistd.h>
+
+#include "engine/clean.h"
+#include "engine/end_card.h"
+#include "engine/frames.h"
+#include "engine/process.h"
+#include "engine/video_info.h"
+#include "engine/watermark.h"
+
+namespace fs = std::filesystem;
+using namespace storylab;
+
+namespace {
+
+int failures = 0;
+
+void check(bool passed, const std::string& what) {
+    if (passed) return;
+    ++failures;
+    std::cout << "    FAILED: " << what << "\n";
+}
+
+void checkFails(const std::function<void()>& action, const std::string& what) {
+    try {
+        action();
+    } catch (const Error&) {
+        return;
+    }
+    check(false, what + " should give an error");
+}
+
+struct Clip {
+    std::string size = "270x480";
+    bool endCard = true;
+    bool frozenEnding = false;  // ends on a still picture, but with no logo
+    bool dark = false;
+    bool sound = true;
+    bool framesInOrder = true;
+};
+
+constexpr int kReelFrames = 150;  // 5 seconds
+constexpr int kCardFrames = 117;  // 3.9 seconds, as measured on real reels
+
+// Draws a moving test picture and, if asked, an ending like Instagram's: the
+// last frame frozen and darkened, with a logo going white, pink, white.
+void makeClip(const fs::path& file, const Clip& clip) {
+    const std::string logo = "drawbox=x=iw/2-0.07*iw:y=ih/2-0.13*iw:w=0.14*iw:h=0.14*iw:t=8:color=";
+    std::string filter = clip.dark ? "drawbox=c=black:t=fill," : "";
+    filter += "drawbox=x=0.86*iw:y=0.2*ih:w=0.07*iw:h=0.07*iw:t=2:color=white:enable='lt(t,4.99)'";
+    if (clip.endCard || clip.frozenEnding) filter += ",tpad=stop_mode=clone:stop=" + std::to_string(kCardFrames);
+    if (clip.endCard) {
+        filter += ",drawbox=c=black@0.74:t=fill:enable='gte(t,4.99)'";
+        filter += "," + logo + "white:enable='gte(t,4.99)'";
+        filter += "," + logo + "0xE1306C:enable='between(t,5.6,7.6)'";
+    }
+
+    std::vector<std::string> command = {"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                                        "testsrc2=s=" + clip.size + ":r=30:d=5"};
+    const auto add = [&command](std::vector<std::string> more) {
+        command.insert(command.end(), more.begin(), more.end());
+    };
+    if (clip.sound) add({"-f", "lavfi", "-i", "sine=frequency=440:duration=8.9"});
+    add({"-vf", filter, "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"});
+    if (clip.framesInOrder) add({"-bf", "0"});
+    if (clip.sound) add({"-c:a", "aac", "-shortest"});
+    add({ffmpegPath(file)});
+    if (run(command).exitCode != 0) throw std::runtime_error("ffmpeg could not draw the clip " + file.string());
+}
+
+std::string contents(const fs::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+
+size_t frameCount(const fs::path& file) { return readVideoInfo(file).frameTimes.size(); }
+
+void testFindsEndCard(const fs::path& folder) {
+    Clip wide, dark, silent;
+    wide.size = "480x270";
+    dark.dark = true;
+    silent.sound = false;
+    const std::vector<std::pair<std::string, Clip>> clips = {
+        {"tall", Clip()}, {"wide", wide}, {"dark", dark}, {"silent", silent}};
+    for (const auto& [name, clip] : clips) {
+        const fs::path file = folder / (name + ".mp4");
+        makeClip(file, clip);
+        const auto card = findEndCard(file, readVideoInfo(file));
+        check(card.has_value(), name + ": end card found");
+        if (card) check(card->frames == kCardFrames, name + ": found " + std::to_string(card->frames) + " frames");
+
+        const CleanResult result = cleanReel(file, {});
+        check(result.cleaned && !result.reencoded, name + ": cleaned without saving the video again");
+        check(frameCount(result.output) == kReelFrames, name + ": every real frame kept, none of the card");
+        const VideoInfo cleaned = readVideoInfo(result.output);
+        check(cleaned.hasSound == clip.sound, name + ": sound kept as it was");
+        check(std::abs(cleaned.duration - 5.0) < 0.05, name + ": sound and picture both end at the cut");
+        check(!findEndCard(result.output, cleaned), name + ": no end card left");
+    }
+}
+
+void testLeavesOtherReelsAlone(const fs::path& folder) {
+    Clip plain, frozen;
+    plain.endCard = false;
+    frozen.endCard = false;
+    frozen.frozenEnding = true;
+    const std::vector<std::pair<std::string, Clip>> clips = {{"plain", plain}, {"frozen", frozen}};
+    for (const auto& [name, clip] : clips) {
+        const fs::path file = folder / (name + ".mp4");
+        makeClip(file, clip);
+        check(!cleanReel(file, {}).cleaned, name + ": left alone");
+        check(!fs::exists(folder / (name + "_clean.mp4")), name + ": no new file");
+    }
+}
+
+void testFramesStoredOutOfOrder(const fs::path& folder) {
+    Clip clip;
+    clip.framesInOrder = false;
+    const fs::path file = folder / "reordered.mp4";
+    makeClip(file, clip);
+    // Try cuts on neighbouring frames, so that some fall between stored groups.
+    bool someSavedAgain = false;
+    for (int extra = 0; extra < 4; ++extra) {
+        CleanOptions options;
+        options.secondsToCut = (kCardFrames + extra) / 30.0;
+        options.output = folder / ("reordered_" + std::to_string(extra) + ".mp4");
+        someSavedAgain = cleanReel(file, options).reencoded || someSavedAgain;
+        check(frameCount(*options.output) == size_t(kReelFrames - extra), "exact cut, " + std::to_string(extra));
+    }
+    check(someSavedAgain, "at least one of these cuts needs the video saved again");
+}
+
+// Draws a pretend watermark, a logo with a made-up handle under it, as a
+// see-through picture. Sizes are for a video 540 pixels wide.
+void drawWatermark(const fs::path& file) {
+    const int width = 120, height = 64;
+    std::string pixels(size_t(width) * height * 4, '\0');
+    const auto paint = [&](int x, int y) {
+        for (int c = 0; c < 4; ++c) pixels[(size_t(y) * width + x) * 4 + c] = char(c == 3 ? 235 : 255);
+    };
+    for (int y = 0; y < 32; ++y) {
+        for (int x = 0; x < 32; ++x) {
+            const double dx = std::abs(x - 15.5), dy = std::abs(y - 15.5);
+            const double cornerX = std::max(dx - 7, 0.0), cornerY = std::max(dy - 7, 0.0);
+            const double corner = std::sqrt(cornerX * cornerX + cornerY * cornerY);
+            const double ring = std::sqrt(dx * dx + dy * dy);
+            const bool dot = std::abs(x - 24.5) <= 2 && std::abs(y - 7.5) <= 2;
+            if ((corner <= 9 && corner >= 6) || (ring <= 8.5 && ring >= 5.5) || dot) paint(x, y);
+        }
+    }
+    // Letters: an upright line each, with bars at different heights, so that
+    // no two are alike.
+    for (int letter = 0; letter < 9; ++letter) {
+        const int left = 1 + letter * 12;
+        for (int y = 53; y < 64; ++y) {
+            for (int x = 0; x < 8; ++x) {
+                if (x < 3 || (y - 53 + letter * letter) % (5 + letter % 4) < 2) paint(left + x, y);
+            }
+        }
+    }
+    std::ofstream out(file, std::ios::binary);
+    out << "P7\nWIDTH " << width << "\nHEIGHT " << height << "\nDEPTH 4\nMAXVAL 255\nTUPLTYPE RGB_ALPHA\nENDHDR\n" << pixels;
+}
+
+// The average difference between two clips, in one area, from 0 to 255.
+double difference(const fs::path& a, const fs::path& b, const std::string& area) {
+    const auto read = [&](const fs::path& file) {
+        return run({"ffmpeg", "-v", "error", "-i", ffmpegPath(file), "-vf", "crop=" + area, "-pix_fmt", "gray", "-f",
+                    "rawvideo", "-"}).output;
+    };
+    const std::string one = read(a), two = read(b);
+    if (one.empty() || one.size() != two.size()) return 255;
+    double total = 0;
+    for (size_t i = 0; i < one.size(); ++i) total += std::abs(int(uint8_t(one[i])) - int(uint8_t(two[i])));
+    return total / one.size();
+}
+
+// Draws the same clip with and without a watermark. Like Instagram's, its logo
+// comes first, then the handle, and it swaps sides later on.
+void makeMarkedClips(const fs::path& folder, const std::string& picture, const std::string& quality,
+                     const std::string& swapAt = "2.99") {
+    const fs::path mark = folder / "mark.pam";
+    drawWatermark(mark);
+    const std::vector<std::string> save = {"-frames:v", "150", "-c:v", "libx264", "-crf", quality, "-preset", "veryfast",
+                                           "-pix_fmt", "yuv420p"};
+    std::vector<std::string> first = {"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", picture};
+    std::vector<std::string> second = first;
+    second.insert(second.end(),
+                  {"-loop", "1", "-framerate", "30", "-i", ffmpegPath(mark), "-filter_complex",
+                   "[1]split[a][b];[b]split[logo][text];"
+                   "[logo]crop=32:32:0:0[logo];[text]crop=120:12:0:52[text];"
+                   "[0][logo]overlay=470:230:enable='between(t,0.13," + swapAt + ")'[v];"
+                   "[text]fade=in:st=0.83:d=0.17:alpha=1[text];"
+                   "[v][text]overlay=x=393:y='282+13*clip(1-(t-0.867)/0.167,0,1)':enable='between(t,0.83," + swapAt + ")'[v];"
+                   "[v][a]overlay=65:635:enable='gte(t," + swapAt + ")'"});
+    first.insert(first.end(), save.begin(), save.end());
+    second.insert(second.end(), save.begin(), save.end());
+    first.push_back(ffmpegPath(folder / "plain.mp4"));
+    second.push_back(ffmpegPath(folder / "marked.mp4"));
+    if (run(first).exitCode != 0 || run(second).exitCode != 0) throw std::runtime_error("ffmpeg could not draw the clips");
+}
+
+void testRemovesWatermark(const fs::path& folder) {
+    makeMarkedClips(folder, "mandelbrot=s=540x960:r=30:start_scale=2:end_scale=0.4:end_pts=150", "12");
+    const fs::path plain = folder / "plain.mp4", marked = folder / "marked.mp4";
+    const VideoInfo info = readVideoInfo(marked);
+    const auto found = findWatermark(FrameSource::open(marked, info, info.frameTimes.size()));
+    check(found.has_value(), "watermark found");
+    if (found) {
+        check(found->switches.size() == 1 && std::abs(int(found->switches[0]) - 90) <= 1, "side switch found");
+        check(!found->hasSongName, "no song name imagined");
+    }
+    check(!findWatermark(FrameSource::open(plain, info, info.frameTimes.size())), "no watermark imagined");
+
+    const CleanResult result = cleanReel(marked, {});
+    check(result.cleaned && result.watermarkRemoved && result.secondsCut == 0, "watermark removed, nothing cut");
+    check(frameCount(result.output) == 150, "every frame kept");
+    for (const std::string area : {"130:90:385:220", "130:80:55:625"}) {
+        const double before = difference(plain, marked, area), after = difference(plain, result.output, area);
+        check(after < before / 3, "watermark area looks right again: " + std::to_string(before) + " to " + std::to_string(after));
+    }
+    check(difference(plain, result.output, "540:180:0:0") < 3, "the rest of the picture is unchanged");
+
+    CleanOptions keep;
+    keep.keepWatermark = true;
+    check(!cleanReel(marked, keep).cleaned, "--keep-watermark leaves it alone");
+}
+
+// When the picture moves behind the watermark, what is hidden now can be seen a
+// moment earlier or later, so it should come back almost exactly. The picture
+// here is a single detailed one that scrolls past.
+void testBringsBackHiddenPicture(const fs::path& folder) {
+    makeMarkedClips(folder, "mandelbrot=s=540x1500:r=30:start_scale=0.8:end_scale=0.8:maxiter=300,trim=end_frame=1,"
+                    "noise=c0s=70:c0_seed=7,gblur=sigma=1.5,lutyuv=y=val*0.6,loop=-1:1,setpts=N/30/TB,crop=540:960:0:n*3", "12");
+    const CleanResult result = cleanReel(folder / "marked.mp4", {});
+    check(result.watermarkRemoved, "watermark removed from a moving picture");
+    for (const std::string area : {"130:90:385:220", "130:80:55:625"}) {
+        const double before = difference(folder / "plain.mp4", folder / "marked.mp4", area);
+        const double after = difference(folder / "plain.mp4", result.output, area);
+        check(after < before / 6, "hidden picture brought back: " + std::to_string(before) + " to " + std::to_string(after));
+    }
+}
+
+// On black, even a very faint leftover shows once the screen is bright enough.
+void checkNothingLeftOnBlack(const fs::path& folder, const std::string& swapAt) {
+    makeMarkedClips(folder, "color=black:s=540x960:r=30:d=5", "28", swapAt);
+    const CleanResult result = cleanReel(folder / "marked.mp4", {});
+    check(result.watermarkRemoved, "watermark removed from black");
+    const std::string pixels = run({"ffmpeg", "-v", "error", "-i", ffmpegPath(result.output), "-pix_fmt", "gray", "-f",
+                                    "rawvideo", "-"}).output;
+    check(pixels.size() == size_t(540) * 960 * 150, "every frame can be read");
+    size_t visible = 0;
+    for (char pixel : pixels) visible += uint8_t(pixel) > 3;
+    check(visible < 150, "nothing left on black: " + std::to_string(visible) + " pixels in 150 frames");
+}
+
+void testLeavesNoGhost(const fs::path& folder) { checkNothingLeftOnBlack(folder, "2.99"); }
+
+// The watermark may swap sides just before the reel ends.
+void testLateSwap(const fs::path& folder) { checkNothingLeftOnBlack(folder, "4.69"); }
+
+void testNeverOverwrites(const fs::path& folder) {
+    const fs::path file = folder / "my brother's reel \"1\".mp4";  // awkward names must work too
+    makeClip(file, Clip());
+    const std::string before = contents(file);
+
+    const fs::path first = cleanReel(file, {}).output;
+    const std::string firstBefore = contents(first);
+    const fs::path second = cleanReel(file, {}).output;
+    check(first != second, "a second run picks a new name");
+    check(contents(first) == firstBefore, "the first result is untouched");
+    check(contents(file) == before, "the original is untouched");
+
+    CleanOptions ontoOriginal;
+    ontoOriginal.output = file;
+    checkFails([&] { cleanReel(file, ontoOriginal); }, "saving over the original");
+    check(contents(file) == before, "the original is still untouched");
+    for (const auto& entry : fs::directory_iterator(folder)) {
+        check(entry.path().filename().string()[0] != '.', "no unfinished file left behind");
+    }
+}
+
+void testClearErrors(const fs::path& folder) {
+    checkFails([&] { readVideoInfo(folder / "missing.mp4"); }, "a missing file");
+    checkFails([&] { readVideoInfo(folder); }, "a folder");
+    std::ofstream(folder / "notes.mp4") << "this is not a video";
+    checkFails([&] { readVideoInfo(folder / "notes.mp4"); }, "a file that is not a video");
+    checkFails([] { run({"storylab-no-such-program"}); }, "a program that is not installed");
+
+    Clip plain;
+    plain.endCard = false;
+    makeClip(folder / "short.mp4", plain);
+    CleanOptions tooMuch;
+    tooMuch.secondsToCut = 60;
+    checkFails([&] { cleanReel(folder / "short.mp4", tooMuch); }, "cutting more than the whole video");
+}
+
+void testCommand(const fs::path& folder, const std::string& storylab) {
+    const std::string file = (folder / "command.mp4").string();
+    makeClip(file, Clip());
+    check(run({storylab, "--version"}).output.rfind("StoryLab ", 0) == 0, "--version prints the version");
+    check(run({storylab, "info", file}).output.find("270 x 480") != std::string::npos, "info shows the size");
+    check(run({storylab, "clean", file}).exitCode == 0, "clean works");
+    check(fs::exists(folder / "command_clean.mp4"), "clean saves a new file");
+    const std::vector<std::vector<std::string>> mistakes = {
+        {storylab, "clean"},          {storylab, "clean", file, "--end", "abc"}, {storylab, "clean", file, "--end", "-1"},
+        {storylab, "clean", file, "--end"}, {storylab, "clean", file, "--what"},  {storylab, "dance"}};
+    for (const auto& mistake : mistakes) check(run(mistake).exitCode == 1, "a mistake gives an error: " + mistake.back());
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 2 || argc > 3) {
+        std::cerr << "Usage: storylab_tests <path to storylab> [test name]\n";
+        return 2;
+    }
+    const std::string only = argc == 3 ? argv[2] : "";
+    const std::string storylab = argv[1];
+    const std::vector<std::pair<std::string, std::function<void(const fs::path&)>>> tests = {
+        {"finds-end-card", testFindsEndCard},
+        {"leaves-other-reels-alone", testLeavesOtherReelsAlone},
+        {"frames-out-of-order", testFramesStoredOutOfOrder},
+        {"removes-watermark", testRemovesWatermark},
+        {"brings-back-hidden-picture", testBringsBackHiddenPicture},
+        {"leaves-no-ghost", testLeavesNoGhost},
+        {"late-swap", testLateSwap},
+        {"never-overwrites", testNeverOverwrites},
+        {"clear-errors", testClearErrors},
+        {"command", [&](const fs::path& folder) { testCommand(folder, storylab); }},
+    };
+
+    std::string pattern = (fs::temp_directory_path() / "storylab-tests-XXXXXX").string();
+    if (!mkdtemp(pattern.data())) {
+        std::cerr << "Could not make a temporary folder\n";
+        return 2;
+    }
+    const fs::path root = pattern;
+    int number = 0;
+    for (const auto& [name, test] : tests) {
+        if (!only.empty() && only != name) continue;
+        std::cout << name << "\n";
+        const fs::path folder = root / std::to_string(++number);
+        fs::create_directory(folder);
+        try {
+            test(folder);
+        } catch (const std::exception& problem) {
+            check(false, problem.what());
+        }
+    }
+    fs::remove_all(root);
+    if (number == 0) {
+        std::cerr << "There is no test called " << only << "\n";
+        return 2;
+    }
+    std::cout << (failures == 0 ? "All tests passed\n" : std::to_string(failures) + " checks failed\n");
+    return failures == 0 ? 0 : 1;
+}

@@ -1,36 +1,70 @@
-# StoryLab
+<h1 align="center">StoryLab</h1>
 
-A small video tool that cleans downloaded Instagram Reels: it removes the 2-second end card (the Instagram logo and sound at the very end) and, later, the handle watermark.
+<p align="center">Saved a reel to show someone, but the end card and watermark spoil it?<br>One command gives you just the video.</p>
+
+<p align="center"><b>For Mac and Linux · Free and open source · Everything stays on your computer</b></p>
+
+<p align="center">
+<img src="https://img.shields.io/badge/version-0.3.2-6f9a63" alt="Version 0.3.2">
+<img src="https://img.shields.io/badge/C%2B%2B-17-d9874a" alt="C++17">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c9a94f" alt="MIT license"></a>
+</p>
+
+<p align="center"><a href="#install">Install</a> · <a href="#use-it">Use it</a> · <a href="#how-it-works">How it works</a> · <a href="#whats-next">What's next</a> · <a href="#read-more">Read more</a></p>
 
 ## Why I made it
 
-I save a lot of motivational and edit-style reels to show my little brother. Every download ends with the same fixed end card and carries a watermark, which spoils them. I wanted a simple tool that fixes that, so I built one.
+I save a lot of motivational and edit-style reels to show my little brother. Every download ends with the same end card and carries a watermark, which spoils them. I wanted a simple tool that fixes that, so I built one, and it is growing into a small video editor.
 
-## Plan
+## Install
 
-- [ ] Cut the end card (about 2 seconds) from the end of a reel
-- [ ] Remove or hide the handle watermark
-- [ ] Command line first, then a small window to drop files into
-- [ ] Clean several reels in one go
-
-## Honest limits
-
-Good enough for reels, not a studio editor. A fixed watermark can be hidden well; one that moves around the frame needs more work, and that is on the plan.
-
-## Build
-
-Needs a C++17 compiler, CMake and ffmpeg.
+On a Mac, with [Homebrew](https://brew.sh):
 
 ```bash
-cmake -S . -B build
-cmake --build build
-./build/storylab
+xcode-select --install
+brew install cmake ffmpeg
+git clone https://github.com/Jenil-2711/StoryLab.git
+cd StoryLab
+cmake -S . -B build && cmake --build build
 ```
+
+## Use it
+
+```bash
+./build/storylab clean reel.mp4
+```
+
+The clean copy is saved as `reel_clean.mp4` next to the original. The original is never changed.
+
+| Command | What it does |
+|---|---|
+| `storylab clean reel.mp4` | Cut the end card and remove the watermark |
+| `storylab clean reel.mp4 --keep-watermark` | Only cut the end card, which is faster and keeps full quality |
+| `storylab clean reel.mp4 --end 3.9` | Cut a chosen number of seconds instead |
+| `storylab clean reel.mp4 -o new.mp4` | Choose the name of the new file |
+| `storylab info reel.mp4` | Show length, size, frame rate and sound |
+
+## How it works
+
+1. **End card:** it finds the frozen last picture with the logo on top, and cuts exactly there.
+2. **Watermark:** it finds the logo and handle, and follows them as they fade and swap sides.
+3. **What was hidden:** the picture behind the watermark usually moves, so the hidden part can be seen a moment earlier or later. Those real pixels are put back.
+
+**Where it is not perfect:** if nothing moves, two things move differently, or the picture scrolls very fast, thin lines are filled in from the picture beside them, and a faint trace can remain.
+
+## What's next
+
+An app window with a one-press **Quick Clean** button. After that a timeline, text, music and effects. The whole plan is in the [roadmap](docs/progress/ROADMAP.md).
+
+## Read more
+
+| To build it | About the project |
+|---|---|
+| [Development](docs/DEVELOPMENT.md) | [Progress](docs/progress/): every change, bug and lesson |
+| [Changelog](CHANGELOG.md) | [Roadmap](docs/progress/ROADMAP.md) |
 
 ## Personal use
 
-For tidying reels you saved for yourself and your family. Please keep creators' credit when you share their work.
+StoryLab is for reels you saved for yourself and your family. Please keep creators' credit when you share their work.
 
-## Notes on the journey
-
-The story of each change, with mistakes and what was learned, is in [`improvements/`](improvements/). Changes are listed in [`CHANGELOG.md`](CHANGELOG.md).
+Released under the [MIT license](LICENSE).

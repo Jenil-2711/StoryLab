@@ -1,0 +1,39 @@
+# Builds StoryLab and runs its tests.
+#
+# Linux runs after every push. The Mac runs only by hand, from the repository's Actions tab ("Run workflow"):
+# GitHub often has no free Mac, and then marks a push as failed although no test has run.
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Build
+        run: cmake -S . -B build && cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel 3
+
+  mac:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install ffmpeg
+        run: brew install ffmpeg
+      - name: Build
+        run: cmake -S . -B build && cmake --build build --parallel
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel 3
