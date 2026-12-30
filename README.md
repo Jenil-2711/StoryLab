@@ -47,12 +47,26 @@ To run the tests:
 ctest --test-dir build --output-on-failure --parallel 3
 ```
 
+## How the code is organised
+
+| Where | What it does |
+|---|---|
+| `src/main.cpp` | The command: reads what you typed and shows the result |
+| `src/engine/clean.cpp` | Runs the cleaning from start to finish and saves the new file |
+| `src/engine/end_card.cpp` | Finds the end card |
+| `src/engine/watermark.cpp` | Finds the watermark and takes it off each frame |
+| `src/engine/healer.cpp` | Brings back hidden pixels from nearby frames |
+| `src/engine/frames.cpp`, `video_info.cpp`, `process.cpp` | Read videos and run ffmpeg |
+| `tests/` | Automatic tests, using small clips drawn on the spot |
+
+The app window will use the same engine as the command.
+
 ## Plan
 
 - [x] Cut the end card automatically
 - [x] Remove the handle watermark automatically
-- [ ] Clean several reels in one go
 - [ ] An app window with a one-press Quick Clean button
+- [ ] Clean several reels in one go
 - [ ] A timeline: trim, split, reorder and join clips
 - [ ] Text, music and fades
 - [ ] Speed, filters and transitions
@@ -60,7 +74,7 @@ ctest --test-dir build --output-on-failure --parallel 3
 
 ## Honest limits
 
-A simple editor for reels, not a professional studio. StoryLab brings back what the watermark hid by looking at nearby frames, where the picture has moved and the hidden part can be seen. If nothing moves, or two things move differently, it has to fill in thin lines from the picture beside them, and a faint trace can remain.
+A simple editor for reels, not a professional studio. StoryLab brings back what the watermark hid by looking at nearby frames, where the picture has moved and the hidden part can be seen. If nothing moves, two things move differently, or the picture scrolls very fast, it has to fill in thin lines from the picture beside them, and a faint trace can remain.
 
 ## Personal use
 
