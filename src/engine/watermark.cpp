@@ -587,7 +587,7 @@ Layer makeLayer(const Patch& white, int x, int y, double shadowSize, double shad
 
 }  // namespace
 
-std::optional<Watermark> findWatermark(const FrameSource& source) {
+std::optional<Watermark> findWatermark(const FrameSource& source, const Progress& progress) {
     const int width = source.width, height = source.height;
     const double unit = width / kDesignWidth;
     const LogoDrawing logo = drawLogo();
@@ -602,6 +602,7 @@ std::optional<Watermark> findWatermark(const FrameSource& source) {
     Stream video(source.readCommand("gray"), Stream::Direction::FromProgram);
     for (size_t n = 0; video.read(frame.data(), frame.size()) == frame.size(); ++n) {
         for (int side = 0; side < 2; ++side) strips[side].push_back(cutStrip(frame.data(), width, height, side, logo.size));
+        report(progress, double(n) / source.frames);
         if (n % sampleStep == 0 || n + 3 >= source.frames) samples.emplace_back(n, frame);
     }
     if (video.finish() != 0 || strips[0].empty()) {

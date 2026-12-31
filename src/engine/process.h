@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -14,6 +15,20 @@ class Error : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
+
+// Thrown when the person stopped the work. It is not a problem to report.
+class Cancelled : public Error {
+public:
+    Cancelled() : Error("Stopped") {}
+};
+
+// Told how much of the work is done, from 0 to 1. Returning false stops it.
+using Progress = std::function<bool(double)>;
+
+// Reports progress if someone is listening, and stops if they ask for it.
+inline void report(const Progress& progress, double done) {
+    if (progress && !progress(done)) throw Cancelled();
+}
 
 struct ProcessResult {
     int exitCode = 0;

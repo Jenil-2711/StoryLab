@@ -106,7 +106,7 @@ std::vector<uint8_t> lastFrameFromEndCard(const FrameSource& source, const EndCa
 // original, we change each frame, and a second ffmpeg saves the result
 // together with the original sound.
 bool saveWithoutWatermark(const FrameSource& source, const fs::path& output, const VideoInfo& info,
-                          const Watermark& watermark, double cutAt, const std::optional<EndCard>& card) {
+                          const Watermark& watermark, double cutAt, const std::optional<EndCard>& card, const Progress& progress) {
     Command command = {"ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p",
                        "-s", std::to_string(source.width) + "x" + std::to_string(source.height),
                        "-r", std::to_string(source.frameRate), "-itsoffset", std::to_string(source.startTime), "-i", "-",
@@ -140,6 +140,7 @@ bool saveWithoutWatermark(const FrameSource& source, const fs::path& output, con
             removeWatermark(watermark, number++, frame.data(), source.width, source.height, before);
         healer.add(frame, guesses);
         saveFinished(false);
+        report(progress, double(number) / source.frames);
     }
     if (card && listening && number > 0) {
         // The end card's own logo and handle are in the middle.
@@ -161,9 +162,11 @@ void saveSafely(const fs::path& output, const std::function<bool(const fs::path&
     unfinished.replace_filename("." + output.stem().string() + ".unfinished" + output.extension().string());
 
     std::error_code ignored;
-    if (!save(unfinished)) {
+    try {
+        if (!save(unfinished)) throw Error("Could not save the new video: " + output.string());
+    } catch (...) {
         fs::remove(unfinished, ignored);
-        throw Error("Could not save the new video: " + output.string());
+        throw;
     }
 
     // A hard link fails if the name was taken meanwhile, where a rename would
@@ -202,7 +205,7 @@ CleanResult cleanReel(const fs::path& input, const CleanOptions& options) {
     if (options.secondsToCut) {
         cutAt = end - *options.secondsToCut;
         result.secondsCut = *options.secondsToCut;
-    } else if ((card = findEndCard(input, info))) {
+    } else if (!options.keepEndCard && (card = findEndCard(input, info))) {
         cutAt = card->start;
         result.secondsCut = card->length;
     }
@@ -217,14 +220,16 @@ CleanResult cleanReel(const fs::path& input, const CleanOptions& options) {
     FrameSource source;
     if (!options.keepWatermark) {
         source = FrameSource::open(input, info, framesToKeep);
-        watermark = findWatermark(source);
+        // Finding it takes about a sixth of the time, removing it the rest.
+        watermark = findWatermark(source, [&](double done) { return !options.progress || options.progress(done * 0.15); });
     }
     if (!watermark && result.secondsCut == 0) return result;
 
     result.output = options.output ? *options.output : freeOutputName(input);
     const bool copy = !watermark && canCopyExactly(info, framesToKeep, cutAt);
     saveSafely(result.output, [&](const fs::path& file) {
-        return watermark ? saveWithoutWatermark(source, file, info, *watermark, cutAt, card)
+        return watermark ? saveWithoutWatermark(source, file, info, *watermark, cutAt, card,
+                                                [&](double done) { return !options.progress || options.progress(0.15 + done * 0.85); })
                          : saveTrimmed(input, file, info, framesToKeep, cutAt, copy);
     });
     result.watermarkRemoved = watermark.has_value();
