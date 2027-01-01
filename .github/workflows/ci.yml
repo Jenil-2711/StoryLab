@@ -15,13 +15,15 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: detect_leaks=0  # Qt keeps some memory on purpose
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
       - name: Install ffmpeg and Qt
         run: sudo apt-get update && sudo apt-get install -y ffmpeg qt6-base-dev qt6-multimedia-dev
       - name: Build
-        run: cmake -S . -B build && cmake --build build --parallel
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined" && cmake --build build --parallel
       - name: Test
         run: ctest --test-dir build --output-on-failure --parallel 3
 

@@ -19,7 +19,7 @@ open build/StoryLab.app        # on a Mac; on Linux: ./build/storylab_app
 ctest --test-dir build --output-on-failure --parallel 3
 ```
 
-The tests draw small clips with ffmpeg while they run, so no real reels are needed. GitHub runs them on Linux after every push. On a Mac, run them yourself before pushing, or start them by hand from the Actions tab.
+The tests draw small clips with ffmpeg while they run, so no real reels are needed. GitHub runs them on Linux after every push, with a checker that finds memory mistakes. On a Mac, run them yourself before pushing, or start them by hand from the Actions tab.
 
 ## Measure
 

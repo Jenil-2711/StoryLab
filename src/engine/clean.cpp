@@ -310,7 +310,7 @@ CleanResult cleanReel(const fs::path& input, const CleanOptions& options) {
             }
             work.change = [](size_t, std::vector<uint8_t>&) { return std::vector<Mask>(); };
         } else {
-            work.change = [&, width, height](size_t frame, std::vector<uint8_t>& picture) {
+            work.change = [&, areasAt, width, height](size_t frame, std::vector<uint8_t>& picture) {
                 std::vector<Mask> guesses =
                     watermark ? removeWatermark(*watermark, frame, picture.data(), width, height, before)
                               : fillMarks(marked, frame, picture.data(), width, height);
