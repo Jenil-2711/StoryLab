@@ -13,22 +13,26 @@
 #include <QStandardPaths>
 
 #include "app/editor_page.h"
+#include "app/exporter.h"
 #include "app/home_page.h"
+#include "app/project_page.h"
 #include "app/theme.h"
 #include "engine/process.h"
 #include "engine/video_info.h"
 
-MainWindow::MainWindow(const QString& libraryFolder) : library_(libraryFolder), queue_(&library_) {
+MainWindow::MainWindow(const QString& libraryFolder) : library_(libraryFolder), queue_(&library_), projects_(libraryFolder + "/projects") {
     setWindowTitle("StoryLab");
     setMinimumSize(980, 640);
     resize(1280, 820);
     setAcceptDrops(true);
 
     pages_ = new QStackedWidget;
-    home_ = new HomePage(&library_, &queue_);
+    home_ = new HomePage(&library_, &queue_, &projects_);
     editor_ = new EditorPage(&library_, &queue_);
     pages_->addWidget(home_);
+    project_ = new ProjectPage(&library_, &projects_);
     pages_->addWidget(editor_);
+    pages_->addWidget(project_);
     setCentralWidget(pages_);
     goTo(home_);
 
@@ -39,21 +43,35 @@ MainWindow::MainWindow(const QString& libraryFolder) : library_(libraryFolder), 
     });
     connect(home_, &HomePage::removeReel, this, &MainWindow::removeReel);
     connect(home_, &HomePage::downloadAll, this, &MainWindow::chooseDownloadFolder);
+    connect(home_, &HomePage::createProject, this, [this] { openProject(projects_.create()); });
+    connect(home_, &HomePage::openProject, this, &MainWindow::openProject);
+    connect(home_, &HomePage::removeProject, this, &MainWindow::removeProject);
+    connect(project_, &ProjectPage::back, this, &MainWindow::goHome);
+    connect(project_, &ProjectPage::chooseReels, this, &MainWindow::chooseReels);
     connect(editor_, &EditorPage::chooseReels, this, &MainWindow::chooseReels);
     connect(editor_, &EditorPage::back, this, &MainWindow::goHome);
 
     QMenu* file = menuBar()->addMenu("File");
+    file->addAction("New Project", QKeySequence::New, this, [this] {
+        goHome();
+        openProject(projects_.create());
+    });
     file->addAction("Add Reels...", QKeySequence::Open, this, &MainWindow::chooseReels);
     file->addAction("Add Folder...", QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_O), this, &MainWindow::chooseFolder);
-    file->addAction("Download Clean Reel...", QKeySequence::Save, this, [this] {
+    file->addAction("Save Video...", QKeySequence::Save, this, [this] {
         if (pages_->currentWidget() == editor_) editor_->download();
+        if (pages_->currentWidget() == project_) project_->chooseExport();
     });
     file->addSeparator();
-    file->addAction("Your Reels", QKeySequence(Qt::CTRL | Qt::Key_1), this, &MainWindow::goHome);
+    file->addAction("Home", QKeySequence(Qt::CTRL | Qt::Key_1), this, &MainWindow::goHome);
 }
 
 void MainWindow::goHome() {
+    // Show the kind of thing that was just open.
+    if (pages_->currentWidget() == project_) home_->showProjects();
+    if (pages_->currentWidget() == editor_) home_->showReels();
     editor_->leave();
+    project_->leave();
     goTo(home_);
 }
 
@@ -63,9 +81,28 @@ void MainWindow::goTo(QWidget* page) {
     page->setFocus();
 }
 
+void MainWindow::openProject(const QString& id) {
+    project_->open(id);
+    goTo(project_);
+}
+
+void MainWindow::removeProject(const QString& id) {
+    const Project* const project = projects_.find(id);
+    if (!project) return;
+    const auto answer = QMessageBox::question(this, "Delete project",
+                                              "Delete \"" + project->name + "\"?\n\nYour reels and the videos you exported stay where they are.",
+                                              QMessageBox::Cancel | QMessageBox::Yes, QMessageBox::Cancel);
+    if (answer == QMessageBox::Yes) projects_.remove(id);
+}
+
 void MainWindow::removeReel(const QString& id) {
     const Reel* reel = library_.find(id);
     if (!reel) return;
+    if (const QStringList used = projects_.usedBy(id); !used.isEmpty()) {
+        QMessageBox::information(this, "This reel is in use", "\"" + reel->name() + "\" is used in " + used.join(", ") +
+                                 ". Take its clips out of there first, so nothing goes missing.");
+        return;
+    }
     if (queue_.isBusyWith(id)) {
         QMessageBox::information(this, "Still cleaning", "This reel is being cleaned or waiting for it. Wait until it is done, or cancel it first.");
         return;
@@ -144,11 +181,14 @@ void MainWindow::addReels(const QStringList& files) {
         if (videos.size() > 1) QApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     }
     QApplication::restoreOverrideCursor();
-    if (added.size() == 1) {
+    if (pages_->currentWidget() == project_) {
+        // They now wait in the list beside the project.
+    } else if (added.size() == 1) {
         editor_->open(added.first());
         goTo(editor_);
     } else if (added.size() > 1) {
         goHome();
+        home_->showReels();
     }
     if (!problems.isEmpty()) QMessageBox::warning(this, "Some files could not be added", problems.join("\n\n"));
 }
@@ -168,14 +208,15 @@ void MainWindow::dropEvent(QDropEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    if (queue_.isBusy()) {
-        const auto answer = QMessageBox::question(this, "Still cleaning", "Reels are still being cleaned. Stop and quit?",
+    if (queue_.isBusy() || project_->exporter()->isBusy()) {
+        const auto answer = QMessageBox::question(this, "Still busy", "A video is still being made. Stop and quit?",
                                                   QMessageBox::Cancel | QMessageBox::Yes, QMessageBox::Cancel);
         if (answer != QMessageBox::Yes) {
             event->ignore();
             return;
         }
         queue_.cancelAll();
+        project_->exporter()->cancel();
     }
     event->accept();
 }

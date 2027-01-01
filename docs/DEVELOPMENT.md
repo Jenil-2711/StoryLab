@@ -44,15 +44,22 @@ src/
     fill.cpp            fills gaps in a picture from what is around them
     score.cpp           measures how well a reel was cleaned
     parallel.h          shares work between the processor's cores
+    export.cpp          joins clips into one video
+    save.cpp            gives a file its real name only when it is complete
     frames.cpp          reads a video as plain pictures
     video_info.cpp      reads length, size, frame rate and sound
     process.cpp         runs ffmpeg
   app/                  the app window
-    main_window.cpp     switches between the two screens, adds and removes reels
-    home_page.cpp       the first screen, with your reels as cards
-    editor_page.cpp     the working screen, with Quick Clean and Download
+    main_window.cpp     switches between the screens, adds and removes reels
+    home_page.cpp       the first screen, with your projects and reels as cards
+    editor_page.cpp     the screen for one reel, with Quick Clean and Download
+    project_page.cpp    the screen for making a video out of clips
+    project.cpp         the clips of a project, undo and redo, and saving
+    clip_timeline.cpp   the clips in a row, to trim, move and split
+    stage.cpp           shows a project and plays from one clip to the next
+    exporter.cpp        exports in the background
     player.cpp          plays the original and the clean reel
-    timeline.cpp        the strip of pictures you can drag
+    timeline.cpp        the strip of pictures of one reel
     library.cpp         remembers your reels and your choices
     queue.cpp           the reels waiting to be cleaned, one after another
     cleaner.cpp         cleans in the background, so the window never freezes

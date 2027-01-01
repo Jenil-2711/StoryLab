@@ -2,6 +2,18 @@
 
 All notable changes are listed here, newest first. The longer story of each change, including bugs and what was learned, is in [`docs/progress/`](docs/progress/).
 
+## [0.6.0] - 2027-01-02
+
+### Added
+- Projects: put clips from your reels on a timeline, and export them as one upright video of 1080 x 1920.
+- Trim a clip by dragging its ends, split it at the white line, delete it, and drag clips to another place.
+- Undo and redo for every edit.
+- A clip with another shape is shown whole on a soft blurred background, or fills the picture.
+- Projects are saved by themselves, and wait on the home screen.
+
+### Changed
+- The home screen has tabs for projects and reels.
+
 ## [0.5.0] - 2027-01-02
 
 ### Added

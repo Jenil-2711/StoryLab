@@ -1,5 +1,6 @@
 // Tests for the engine and the command. The clips are drawn by ffmpeg while
 // the tests run, so no real reels are needed. Run with: ctest --test-dir build
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -15,6 +16,7 @@
 
 #include "engine/clean.h"
 #include "engine/end_card.h"
+#include "engine/export.h"
 #include "engine/frames.h"
 #include "engine/marks.h"
 #include "engine/process.h"
@@ -44,7 +46,7 @@ void checkFails(const std::function<void()>& action, const std::string& what) {
     check(false, what + " should give an error");
 }
 
-struct Clip {
+struct TestClip {
     std::string size = "270x480";
     bool endCard = true;
     bool frozenEnding = false;  // ends on a still picture, but with no logo
@@ -58,7 +60,7 @@ constexpr int kCardFrames = 117;  // 3.9 seconds, as measured on real reels
 
 // Draws a moving test picture and, if asked, an ending like Instagram's: the
 // last frame frozen and darkened, with a logo going white, pink, white.
-void makeClip(const fs::path& file, const Clip& clip) {
+void makeClip(const fs::path& file, const TestClip& clip) {
     const std::string logo = "drawbox=x=iw/2-0.07*iw:y=ih/2-0.13*iw:w=0.14*iw:h=0.14*iw:t=8:color=";
     std::string filter = clip.dark ? "drawbox=c=black:t=fill," : "";
     filter += "drawbox=x=0.86*iw:y=0.2*ih:w=0.07*iw:h=0.07*iw:t=2:color=white:enable='lt(t,4.99)'";
@@ -90,12 +92,12 @@ std::string contents(const fs::path& file) {
 size_t frameCount(const fs::path& file) { return readVideoInfo(file).frameTimes.size(); }
 
 void testFindsEndCard(const fs::path& folder) {
-    Clip wide, dark, silent;
+    TestClip wide, dark, silent;
     wide.size = "480x270";
     dark.dark = true;
     silent.sound = false;
-    const std::vector<std::pair<std::string, Clip>> clips = {
-        {"tall", Clip()}, {"wide", wide}, {"dark", dark}, {"silent", silent}};
+    const std::vector<std::pair<std::string, TestClip>> clips = {
+        {"tall", TestClip()}, {"wide", wide}, {"dark", dark}, {"silent", silent}};
     for (const auto& [name, clip] : clips) {
         const fs::path file = folder / (name + ".mp4");
         makeClip(file, clip);
@@ -114,11 +116,11 @@ void testFindsEndCard(const fs::path& folder) {
 }
 
 void testLeavesOtherReelsAlone(const fs::path& folder) {
-    Clip plain, frozen;
+    TestClip plain, frozen;
     plain.endCard = false;
     frozen.endCard = false;
     frozen.frozenEnding = true;
-    const std::vector<std::pair<std::string, Clip>> clips = {{"plain", plain}, {"frozen", frozen}};
+    const std::vector<std::pair<std::string, TestClip>> clips = {{"plain", plain}, {"frozen", frozen}};
     for (const auto& [name, clip] : clips) {
         const fs::path file = folder / (name + ".mp4");
         makeClip(file, clip);
@@ -128,7 +130,7 @@ void testLeavesOtherReelsAlone(const fs::path& folder) {
 }
 
 void testFramesStoredOutOfOrder(const fs::path& folder) {
-    Clip clip;
+    TestClip clip;
     clip.framesInOrder = false;
     const fs::path file = folder / "reordered.mp4";
     makeClip(file, clip);
@@ -275,7 +277,7 @@ void testLateSwap(const fs::path& folder) { checkNothingLeftOnBlack(folder, "4.6
 
 void testNeverOverwrites(const fs::path& folder) {
     const fs::path file = folder / "my brother's reel \"1\".mp4";  // awkward names must work too
-    makeClip(file, Clip());
+    makeClip(file, TestClip());
     const std::string before = contents(file);
 
     const fs::path first = cleanReel(file, {}).output;
@@ -410,11 +412,11 @@ void testScore(const fs::path& folder) {
 void testManyAtOnce(const fs::path& folder, const std::string& storylab) {
     const fs::path reels = folder / "my reels";
     fs::create_directory(reels);
-    makeClip(reels / "a.mp4", Clip());
+    makeClip(reels / "a.mp4", TestClip());
     fs::copy_file(reels / "a.mp4", reels / "c.MP4");
     std::ofstream(reels / "b.mp4") << "this is not a video";
     std::ofstream(reels / "notes.txt") << "nor is this";
-    Clip plain;
+    TestClip plain;
     plain.endCard = false;
     makeClip(reels / "d.mp4", plain);
 
@@ -427,6 +429,68 @@ void testManyAtOnce(const fs::path& folder, const std::string& storylab) {
               !fs::exists(reels / "a_clean_clean.mp4"), "a second time cleans nothing twice");
 }
 
+// A video of one colour, with or without a tone.
+void makeColour(const fs::path& file, const std::string& colour, const std::string& size, int rate, bool sound) {
+    std::vector<std::string> command = {"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                                        "color=" + colour + ":s=" + size + ":r=" + std::to_string(rate) + ":d=3"};
+    if (sound) command.insert(command.end(), {"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3"});
+    command.insert(command.end(), {"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", ffmpegPath(file)});
+    if (run(command).exitCode != 0) throw std::runtime_error("ffmpeg could not draw " + file.string());
+}
+
+void testExport(const fs::path& folder) {
+    makeColour(folder / "red.mp4", "red", "1080x1920", 30, true);
+    makeColour(folder / "blue wide.mp4", "blue", "640x360", 25, false);
+    makeColour(folder / "it's green.mp4", "green", "720x720", 60, true);
+    const std::vector<Clip> clips = {{folder / "red.mp4", 0.5, 1.5, Fit::ShowAll},
+                                     {folder / "blue wide.mp4", 1, 2.5, Fit::Fill},
+                                     {folder / "it's green.mp4", 0, 0.7, Fit::ShowAll},
+                                     {folder / "red.mp4", 2.5, 3, Fit::ShowAll}};
+    const fs::path joined = folder / "joined.mp4";
+    double last = 0;
+    bool forwards = true;
+    exportVideo(clips, joined, [&](double done) {
+        forwards = forwards && done >= last;
+        last = done;
+        return true;
+    });
+    check(forwards && last == 1, "progress goes from start to end");
+
+    const VideoInfo info = readVideoInfo(joined);
+    check(info.width == kExportWidth && info.height == kExportHeight, "the video is upright");
+    check(info.frameTimes.size() == 30 + 45 + 21 + 15, "every clip has the right number of frames: " + std::to_string(info.frameTimes.size()));
+    check(info.hasSound && std::abs(info.duration - 3.7) < 0.05, "picture and sound have the right length");
+    std::vector<double> times = info.frameTimes;
+    std::sort(times.begin(), times.end());  // frames can be stored out of order
+    bool even = true;
+    for (size_t i = 1; i < times.size(); ++i) even = even && std::abs(times[i] - times[i - 1] - 1.0 / kExportRate) < 0.001;
+    check(even, "no gaps between the clips");
+
+    // The colour of the middle of every frame shows exactly where each cut is.
+    const std::string pixels = run({"ffmpeg", "-v", "error", "-i", ffmpegPath(joined), "-vf", "scale=1:1:flags=area", "-pix_fmt",
+                                    "rgb24", "-f", "rawvideo", "-"}).output;
+    std::string colours;
+    for (size_t i = 0; i + 2 < pixels.size(); i += 3) {
+        const uint8_t r = uint8_t(pixels[i]), g = uint8_t(pixels[i + 1]), b = uint8_t(pixels[i + 2]);
+        colours += r > g && r > b ? 'r' : b > g ? 'b' : 'g';
+    }
+    check(colours == std::string(30, 'r') + std::string(45, 'b') + std::string(21, 'g') + std::string(15, 'r'),
+          "every cut is at exactly the right frame: " + colours);
+
+    checkFails([&] { exportVideo(clips, joined); }, "exporting over an existing file");
+    checkFails([&] { exportVideo({}, folder / "none.mp4"); }, "exporting nothing");
+    checkFails([&] { exportVideo({{folder / "gone.mp4", 0, 1, Fit::Fill}}, folder / "none.mp4"); }, "a clip that is gone");
+    const auto files = [&] { return std::distance(fs::directory_iterator(folder), fs::directory_iterator()); };
+    const auto before = files();
+    bool stopped = false;
+    try {
+        exportVideo(clips, folder / "stopped.mp4", [](double done) { return done < 0.3; });
+    } catch (const Cancelled&) {
+        stopped = true;
+    }
+    check(stopped && files() == before, "stopping leaves nothing behind");
+}
+
 void testClearErrors(const fs::path& folder) {
     checkFails([&] { readVideoInfo(folder / "missing.mp4"); }, "a missing file");
     checkFails([&] { readVideoInfo(folder); }, "a folder");
@@ -434,7 +498,7 @@ void testClearErrors(const fs::path& folder) {
     checkFails([&] { readVideoInfo(folder / "notes.mp4"); }, "a file that is not a video");
     checkFails([] { run({"storylab-no-such-program"}); }, "a program that is not installed");
 
-    Clip plain;
+    TestClip plain;
     plain.endCard = false;
     makeClip(folder / "short.mp4", plain);
     CleanOptions tooMuch;
@@ -444,7 +508,7 @@ void testClearErrors(const fs::path& folder) {
 
 void testCommand(const fs::path& folder, const std::string& storylab) {
     const std::string file = (folder / "command.mp4").string();
-    makeClip(file, Clip());
+    makeClip(file, TestClip());
     check(run({storylab, "--version"}).output.rfind("StoryLab ", 0) == 0, "--version prints the version");
     check(run({storylab, "info", file}).output.find("270 x 480") != std::string::npos, "info shows the size");
     check(run({storylab, "clean", file}).exitCode == 0, "clean works");
@@ -480,6 +544,7 @@ int main(int argc, char** argv) {
         {"biggest-free-part", [](const fs::path&) { testBiggestFreePart(); }},
         {"score", testScore},
         {"many-at-once", [&](const fs::path& folder) { testManyAtOnce(folder, storylab); }},
+        {"export", testExport},
         {"clear-errors", testClearErrors},
         {"command", [&](const fs::path& folder) { testCommand(folder, storylab); }},
     };

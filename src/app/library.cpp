@@ -117,15 +117,18 @@ QString Library::freeName(const QString& id, const QString& folder) const {
     return file;
 }
 
+bool Library::owns(const QString& file) const {
+    const QFileInfo target(file);
+    return target.exists() && std::any_of(reels_.begin(), reels_.end(), [&](const Reel& reel) {
+        return target == QFileInfo(reel.original) || target == QFileInfo(reel.clean);
+    });
+}
+
 QString Library::saveClean(const QString& id, const QString& file) const {
     const Reel* const reel = find(id);
     if (!reel || !reel->isClean()) return "There is no clean reel to save yet.";
     const QFileInfo target(file);
-    for (const Reel& other : reels_) {
-        if (target.exists() && (target == QFileInfo(other.original) || target == QFileInfo(other.clean))) {
-            return "That is an original. Please choose another name, so it stays safe.";
-        }
-    }
+    if (owns(file)) return "That is an original. Please choose another name, so it stays safe.";
     // The person already agreed in the dialog if this replaces a file. Copy
     // beside it first, so the old one is only replaced by a complete new one.
     const QString part = target.absolutePath() + "/." + target.fileName() + ".part";
