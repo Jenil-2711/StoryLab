@@ -9,14 +9,13 @@ Cleaner::~Cleaner() {
     if (worker_.joinable()) worker_.join();
 }
 
-void Cleaner::start(const QString& id, const QString& input, const QString& output, bool cutEndCard,
-                    bool removeWatermark) {
+void Cleaner::start(const QString& id, const QString& input, const QString& output, storylab::CleanOptions options) {
     if (isBusy()) return;
     if (worker_.joinable()) worker_.join();
     stop_ = false;
     current_ = id;
 
-    worker_ = std::thread([=] {
+    worker_ = std::thread([=]() mutable {
         // Runs something back on the window's own thread.
         const auto tell = [this](auto action) { QMetaObject::invokeMethod(this, action, Qt::QueuedConnection); };
         const auto end = [&](auto action) {
@@ -25,10 +24,7 @@ void Cleaner::start(const QString& id, const QString& input, const QString& outp
                 action();
             });
         };
-        storylab::CleanOptions options;
         options.output = output.toStdString();
-        options.keepEndCard = !cutEndCard;
-        options.keepWatermark = !removeWatermark;
         options.progress = [&, shown = -1](double done) mutable {
             const int percent = int(done * 100);
             if (percent != shown) {

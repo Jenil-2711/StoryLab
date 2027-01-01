@@ -6,6 +6,8 @@
 #include <functional>
 #include <numeric>
 
+#include "engine/fill.h"
+
 // How the watermark is found
 //
 // Instagram draws its logo with the creator's handle underneath, in one of two
@@ -59,8 +61,6 @@ constexpr double kSlide = 26;  // how far they slide
 constexpr double kPinkStarts = 2.1;
 constexpr double kPinkEnds = 4.7;
 
-double lengthOf(double x, double y) { return std::sqrt(x * x + y * y); }
-
 // True if a point is on the logo's lines. The point is measured from the
 // centre of the logo, and "grow" makes the lines thicker.
 bool onLogo(double x, double y, double grow) {
@@ -68,22 +68,12 @@ bool onLogo(double x, double y, double grow) {
     const double outsideX = std::max(std::abs(x) - (kLogoHalf - corner), 0.0);
     const double outsideY = std::max(std::abs(y) - (kLogoHalf - corner), 0.0);
     const double inside = std::max(std::abs(x), std::abs(y)) - (kLogoHalf - corner);
-    const double edge = (outsideX > 0 || outsideY > 0 ? lengthOf(outsideX, outsideY) : inside) - corner;
+    const double edge = (outsideX > 0 || outsideY > 0 ? std::hypot(outsideX, outsideY) : inside) - corner;
     if (edge <= grow && edge >= -6.5 - grow) return true;               // rounded square
-    const double ring = lengthOf(x, y);
+    const double ring = std::hypot(x, y);
     if (ring <= 17 + grow && ring >= 10.5 - grow) return true;          // circle
-    return lengthOf(x - 17.5, y + 17.5) <= 4.5 + grow;                  // dot
+    return std::hypot(x - 17.5, y + 17.5) <= 4.5 + grow;                  // dot
 }
-
-// A small grayscale picture.
-struct Patch {
-    int width = 0, height = 0;
-    std::vector<float> pixels;
-    float& at(int x, int y) { return pixels[size_t(y) * width + x]; }
-    float at(int x, int y) const { return pixels[size_t(y) * width + x]; }
-};
-
-Patch makePatch(int width, int height) { return {width, height, std::vector<float>(size_t(width) * height)}; }
 
 // The tall strip on each side that the logo must be in, at reduced size.
 struct Strip {
@@ -215,15 +205,6 @@ std::vector<uint8_t> chooseSides(const std::vector<float> (&scores)[2]) {
         side = cameFrom[side][i];
     }
     return sides;
-}
-
-Box clip(Box box, int width, int height) {
-    const int right = std::clamp(box.x + box.width, 0, width), bottom = std::clamp(box.y + box.height, 0, height);
-    box.x = std::clamp(box.x, 0, width);
-    box.y = std::clamp(box.y, 0, height);
-    box.width = right - box.x;
-    box.height = bottom - box.y;
-    return box;
 }
 
 // Where each part of the watermark is, for a logo centred at (x, y).
@@ -364,22 +345,6 @@ std::vector<uint8_t> findLetters(const Patch& steady, double unit) {
     return letters;
 }
 
-// Makes every marked area bigger by "reach" pixels in all directions.
-void grow(std::vector<uint8_t>& marks, int width, int height, int reach) {
-    std::vector<uint8_t> result(marks.size());
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            if (!marks[size_t(y) * width + x]) continue;
-            for (int yy = std::max(0, y - reach); yy <= std::min(height - 1, y + reach); ++yy) {
-                for (int xx = std::max(0, x - reach); xx <= std::min(width - 1, x + reach); ++xx) {
-                    result[size_t(yy) * width + xx] = 1;
-                }
-            }
-        }
-    }
-    marks.swap(result);
-}
-
 // Marks the thin bright strokes in part of one frame: pixels clearly brighter
 // than what is left once everything thinner than a letter is taken away.
 std::vector<uint8_t> thinBrightStrokes(const uint8_t* gray, int width, const Box& box, double unit, int brighter = 14) {
@@ -416,87 +381,6 @@ std::vector<uint8_t> thinBrightStrokes(const uint8_t* gray, int width, const Box
 
 double share(const std::vector<uint8_t>& marks) {
     return marks.empty() ? 0 : double(std::count(marks.begin(), marks.end(), 1)) / marks.size();
-}
-
-// Works out marked pixels from the picture around them. From each one we look
-// both ways along eight lines until we meet real picture. Where the two ends of
-// a line look alike, the line most likely runs along an edge or across a plain
-// area, so it counts for much more. This keeps edges sharp where a simple blur
-// would smear them. "strictness" says how much a difference counts.
-void fillIn(Patch& picture, const std::vector<uint8_t>& marks, float strictness = 40) {
-    const int directions[8][2] = {{1, 0}, {0, 1}, {1, 1}, {1, -1}, {2, 1}, {2, -1}, {1, 2}, {1, -2}};
-    const int width = picture.width, height = picture.height;
-    const auto inside = [&](int x, int y) { return x >= 0 && y >= 0 && x < width && y < height; };
-    const auto marked = [&](int x, int y) { return marks[size_t(y) * width + x] != 0; };
-
-    struct End {
-        bool found = false;
-        float value = 0;
-        float distance = 0;
-    };
-    const auto look = [&](int x, int y, int dx, int dy) {
-        End end;
-        int steps = 0;
-        do {
-            x += dx;
-            y += dy;
-            ++steps;
-        } while (inside(x, y) && marked(x, y));
-        if (!inside(x, y)) return end;
-        end.found = true;
-        end.distance = float(steps * lengthOf(dx, dy));
-        // Average with the next pixel along, so that noise matters less.
-        end.value = picture.at(x, y);
-        const int nx = x + dx, ny = y + dy;
-        if (inside(nx, ny) && !marked(nx, ny)) end.value = (end.value + picture.at(nx, ny)) / 2;
-        return end;
-    };
-
-    std::vector<std::pair<size_t, float>> filled;
-    for (int y = 0; y < height; ++y) {
-        for (int x = 0; x < width; ++x) {
-            if (!marked(x, y)) continue;
-            float total = 0, weights = 0;
-            for (const auto& direction : directions) {
-                const End one = look(x, y, direction[0], direction[1]);
-                const End two = look(x, y, -direction[0], -direction[1]);
-                float value = 0, weight = 0;
-                if (one.found && two.found) {
-                    const float length = one.distance + two.distance;
-                    value = (one.value * two.distance + two.value * one.distance) / length;
-                    const float cost = length * (1 + std::abs(one.value - two.value) * strictness);
-                    weight = 1 / (cost * cost);
-                } else if (one.found || two.found) {
-                    const End& end = one.found ? one : two;
-                    value = end.value;
-                    weight = 0.02f / (end.distance * end.distance);
-                }
-                total += value * weight;
-                weights += weight;
-            }
-            if (weights > 0) filled.emplace_back(size_t(y) * width + x, total / weights);
-        }
-    }
-    for (const auto& [i, value] : filled) picture.pixels[i] = value;
-}
-
-// Evens out the marked pixels, so that guesses beside each other agree. Pixels
-// that are not marked stay as they are and hold the edges in place.
-void smoothMarked(Patch& picture, const std::vector<uint8_t>& marks, int rounds) {
-    std::vector<float> next = picture.pixels;
-    for (int round = 0; round < rounds; ++round) {
-        for (int y = 1; y + 1 < picture.height; ++y) {
-            for (int x = 1; x + 1 < picture.width; ++x) {
-                if (!marks[size_t(y) * picture.width + x]) continue;
-                float total = 0;
-                for (int dy = -1; dy <= 1; ++dy) {
-                    for (int dx = -1; dx <= 1; ++dx) total += picture.at(x + dx, y + dy) * float((2 - std::abs(dx)) * (2 - std::abs(dy)));
-                }
-                next[size_t(y) * picture.width + x] = total / 16;
-            }
-        }
-        picture.pixels = next;
-    }
 }
 
 // A soft blur, used to work out the shadow from the shape that casts it.
@@ -1303,6 +1187,49 @@ std::vector<Mask> removeWatermark(const Watermark& watermark, size_t frame, uint
     }
     remember();
     return guesses;
+}
+
+bool eachFrameAlone(const Watermark& watermark, size_t frame) {
+    return frame / watermark.frameRate >= kLogoSettled;
+}
+
+std::vector<Box> watermarkAreas(const Watermark& watermark, size_t frame, int width, int height) {
+    std::vector<Box> areas;
+    if (watermark.spotAtFrame.empty()) return areas;
+    const double unit = width / kDesignWidth, seconds = frame / watermark.frameRate;
+    const int current = watermark.spotAtFrame[std::min(frame, watermark.spotAtFrame.size() - 1)];
+    double nearest = 1e9;
+    for (size_t change : watermark.switches) nearest = std::min(nearest, std::abs(double(frame) - double(change)));
+    const bool fading = nearest <= kFadeSeconds * watermark.frameRate;
+
+    // The part of a layer that has any white in it.
+    const auto inked = [](const Layer& layer) {
+        int left = layer.box.width, right = 0, top = layer.box.height, bottom = 0;
+        for (int y = 0; y < layer.box.height; ++y) {
+            for (int x = 0; x < layer.box.width; ++x) {
+                if (layer.white[size_t(y) * layer.box.width + x] < 0.05f) continue;
+                left = std::min(left, x);
+                right = std::max(right, x + 1);
+                top = std::min(top, y);
+                bottom = std::max(bottom, y + 1);
+            }
+        }
+        return right > left ? Box{layer.box.x + left, layer.box.y + top, right - left, bottom - top} : Box();
+    };
+    for (int side = 0; side < 2; ++side) {
+        if (side != current && !fading) continue;
+        const WatermarkSpot& spot = watermark.spots[side];
+        Box area = joined(inked(spot.logo), inked(spot.handle));
+        if (watermark.hasSongName && side == watermark.spotAtFrame.front() &&
+            (watermark.switches.empty() || frame < watermark.switches.front() + kFadeSeconds * watermark.frameRate)) {
+            area = joined(area, spot.songArea);
+        }
+        // At the start, the letters slide up from a little lower.
+        if (seconds < kTextSettled) area.height += int(kSlide * unit);
+        const int room = int(std::ceil(8 * unit));
+        areas.push_back(clip({area.x - room, area.y - room, area.width + 2 * room, area.height + 2 * room}, width, height));
+    }
+    return areas;
 }
 
 }  // namespace storylab

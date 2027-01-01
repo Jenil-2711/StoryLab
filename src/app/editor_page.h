@@ -1,11 +1,18 @@
 #pragma once
 
 #include <QElapsedTimer>
+#include <QString>
 #include <QWidget>
+#include <functional>
+#include <vector>
 
-class Cleaner;
+#include "engine/marks.h"
+
 class Library;
 class Player;
+class QComboBox;
+class QVBoxLayout;
+class Queue;
 class QCheckBox;
 class QLabel;
 class QListWidget;
@@ -18,7 +25,7 @@ class Timeline;
 class EditorPage : public QWidget {
     Q_OBJECT
 public:
-    EditorPage(Library* library, Cleaner* cleaner, QWidget* parent = nullptr);
+    EditorPage(Library* library, Queue* queue, QWidget* parent = nullptr);
 
     void open(const QString& id);
     QString current() const { return id_; }
@@ -27,8 +34,6 @@ public:
 
     void quickClean();
     void download();
-    // Copies the clean reel to a file. Returns a problem in plain words, or nothing.
-    QString saveTo(const QString& file) const;
 
 signals:
     void back();
@@ -44,10 +49,14 @@ private:
     void refreshList();
     void refreshPanel();
     void loadPictures();
+    void refreshMarks();
+    void setDrawing(bool drawing);
+    void changeMarks(const std::function<void(std::vector<storylab::Mark>&)>& change);
+    void saveChoices();
     void say(const QString& text, const char* kind = "quiet");
 
     Library* library_;
-    Cleaner* cleaner_;
+    Queue* queue_;
     QString id_;
 
     QLabel* title_;
@@ -60,6 +69,11 @@ private:
     QPushButton* after_;
     QCheckBox* endCard_;
     QCheckBox* watermark_;
+    QComboBox* method_;
+    QPushButton* byHand_;
+    QLabel* markHint_;
+    QVBoxLayout* markRows_;
+    bool drawing_ = false;
     QPushButton* clean_;
     QPushButton* cancel_;
     QProgressBar* progress_;
@@ -67,4 +81,6 @@ private:
     Timeline* timeline_;
     int pictureRequest_ = 0;
     QElapsedTimer cleaning_;
+    double startedAt_ = 0;  // how far it was when the clock started
+    QString saved_;         // what was downloaded last
 };

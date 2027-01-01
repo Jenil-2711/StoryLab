@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-#include "engine/watermark.h"
+#include "engine/fill.h"
 
 namespace storylab {
 

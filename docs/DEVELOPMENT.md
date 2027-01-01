@@ -19,7 +19,15 @@ open build/StoryLab.app        # on a Mac; on Linux: ./build/storylab_app
 ctest --test-dir build --output-on-failure --parallel 3
 ```
 
-The tests draw small clips with ffmpeg while they run, so no real reels are needed. GitHub runs them on Linux after every push. On a Mac, run them yourself before pushing, or start them by hand from the Actions tab.
+The tests draw small clips with ffmpeg while they run, so no real reels are needed. GitHub runs them on Linux after every push, with a checker that finds memory mistakes. On a Mac, run them yourself before pushing, or start them by hand from the Actions tab.
+
+## Measure
+
+```bash
+./build/storylab score "my reels"
+```
+
+This cleans each reel for a moment and measures it: how clearly the watermark still shows, flicker, changes to the rest of the picture, sound, time and memory. Run it before and after changing how cleaning works.
 
 ## Project layout
 
@@ -31,7 +39,11 @@ src/
     clean.cpp           runs the cleaning from start to finish and saves the new file
     end_card.cpp        finds the end card
     watermark.cpp       finds the watermark and takes it off each frame
+    marks.cpp           works with boxes drawn by hand, and does the blurring and cropping
     healer.cpp          brings back hidden pixels from nearby frames
+    fill.cpp            fills gaps in a picture from what is around them
+    score.cpp           measures how well a reel was cleaned
+    parallel.h          shares work between the processor's cores
     frames.cpp          reads a video as plain pictures
     video_info.cpp      reads length, size, frame rate and sound
     process.cpp         runs ffmpeg
@@ -41,7 +53,8 @@ src/
     editor_page.cpp     the working screen, with Quick Clean and Download
     player.cpp          plays the original and the clean reel
     timeline.cpp        the strip of pictures you can drag
-    library.cpp         remembers your reels
+    library.cpp         remembers your reels and your choices
+    queue.cpp           the reels waiting to be cleaned, one after another
     cleaner.cpp         cleans in the background, so the window never freezes
     pictures.cpp        small pictures from a video
     theme.cpp           colours, icons and the style of every control

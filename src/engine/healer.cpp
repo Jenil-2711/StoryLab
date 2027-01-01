@@ -1,11 +1,14 @@
 #include "engine/healer.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <thread>
 #include <utility>
+
+#include "engine/parallel.h"
 
 namespace storylab {
 
@@ -20,6 +23,24 @@ Box within(Box box, int width, int height) {
     return {box.x, box.y, right - box.x, bottom - box.y};
 }
 
+struct Place {
+    int dx, dy, order;
+};
+
+// The places to try around a point, from the middle outwards. The answer is
+// usually near, and a good one early on rules out the rest sooner.
+const std::vector<Place>& placesAround(int range, int stride) {
+    thread_local std::map<std::pair<int, int>, std::vector<Place>> known;
+    std::vector<Place>& places = known[{range, stride}];
+    if (!places.empty()) return places;
+    for (int dy = -range; dy <= range; dy += stride) {
+        for (int dx = -range; dx <= range; dx += stride) places.push_back({dx, dy, int(places.size())});
+    }
+    std::stable_sort(places.begin(), places.end(), [](const Place& one, const Place& two) {
+        return std::abs(one.dx) + std::abs(one.dy) < std::abs(two.dx) + std::abs(two.dy);
+    });
+    return places;
+}
 
 }  // namespace
 
@@ -130,36 +151,90 @@ Healer::Shift Healer::follow(const Frame& from, const Frame& to, const Box& area
                              bool coarseFirst) const {
     int bestX = int(std::lround(start.x)), bestY = int(std::lround(start.y));
     const int step = std::max(2, std::min(area.width, area.height) / 24);
-    double best = 1e9;
-    const auto search = [&](int centreX, int centreY, int range, int stride, int sampling) {
-        best = 1e9;
-        for (int dy = -range; dy <= range; dy += stride) {
-            for (int dx = -range; dx <= range; dx += stride) {
-                // A tiny cost for distance keeps plain areas from wandering.
-                const double score = mismatch(from, to, area, centreX + dx, centreY + dy, sampling, nullptr) +
-                                     0.01 * (std::abs(dx) + std::abs(dy));
-                if (score < best) {
-                    best = score;
-                    bestX = centreX + dx;
-                    bestY = centreY + dy;
+
+    // The same real pixels are compared at every place we try, so list them once.
+    struct Sample {
+        int x, y, place, value;
+    };
+    thread_local std::vector<Sample> samples;
+    samples.clear();
+    for (int y = area.y; y < area.y + area.height; y += step) {
+        for (int x = area.x + (y / step % 2) * (step / 2); x < area.x + area.width; x += step) {
+            const size_t i = size_t(y) * width_ + x;
+            if (from.trust[i] >= 150) samples.push_back({x, y, int(i), from.picture[i]});
+        }
+    }
+    // Mix them, so that the first few already come from all over the area.
+    thread_local std::vector<Sample> mixed;
+    mixed.clear();
+    for (size_t first = 0; first < 16; ++first) {
+        for (size_t i = (first * 7) % 16; i < samples.size(); i += 16) mixed.push_back(samples[i]);
+    }
+    samples.swap(mixed);
+    const int needed = std::max(24, ((area.width / step) * (area.height / step) + 4) / 5);
+
+    // The same as mismatch(), but it gives up as soon as the answer must be
+    // worse than "limit". Most places are far worse, so this saves a lot.
+    const auto compare = [&](int dx, int dy, double limit) {
+        const int64_t enough = limit < 1e8 ? int64_t(limit * double(samples.size())) + 1 : INT64_MAX;
+        const bool allInside = area.x + dx >= 0 && area.y + dy >= 0 && area.x + area.width + dx <= width_ &&
+                               area.y + area.height + dy <= height_;
+        const int move = dy * width_ + dx;
+        const uint8_t *const trust = to.trust.data(), *const picture = to.picture.data();
+        const Sample* sample = samples.data();
+        const Sample* const end = sample + samples.size();
+        int64_t total = 0;
+        int counted = 0;
+        while (sample != end) {
+            int part = 0, real = 0;
+            for (const Sample* const stop = sample + std::min<long>(end - sample, 24); sample != stop; ++sample) {
+                if (!allInside) {
+                    const int tx = sample->x + dx, ty = sample->y + dy;
+                    if (tx < 0 || ty < 0 || tx >= width_ || ty >= height_) continue;
                 }
+                const int known = -int(trust[sample->place + move] >= 150);  // all ones or all zeros
+                part += known & std::abs(sample->value - int(picture[sample->place + move]));
+                real -= known;
+            }
+            total += part;
+            counted += real;
+            if (total > enough) return 1e9;
+        }
+        return counted < needed ? 1e9 : double(total) / counted;
+    };
+
+    double best = 1e9;
+    const auto search = [&](int centreX, int centreY, int range, int stride) {
+        const std::vector<Place>& places = placesAround(range, stride);
+        best = 1e9;
+        int bestOrder = 0;
+        for (const Place& place : places) {
+            // A tiny cost for distance keeps plain areas from wandering.
+            const double cost = 0.01 * (std::abs(place.dx) + std::abs(place.dy));
+            if (cost > best) break;
+            const double score = compare(centreX + place.dx, centreY + place.dy, best < 1e8 ? best - cost : 1e9) + cost;
+            if (score < best || (score == best && place.order < bestOrder)) {
+                best = score;
+                bestOrder = place.order;
+                bestX = centreX + place.dx;
+                bestY = centreY + place.dy;
             }
         }
     };
     if (coarseFirst) {
-        search(bestX, bestY, reach, 2, step);
-        if (best < 1e8) search(bestX, bestY, 2, 1, step);
+        search(bestX, bestY, reach, 2);
+        if (best < 1e8) search(bestX, bestY, 2, 1);
     } else {
-        search(bestX, bestY, reach, 1, step);
+        search(bestX, bestY, reach, 1);
     }
     Shift shift = {float(bestX), float(bestY), best < 1e8};
     if (!shift.good) return shift;
 
     // The lowest point of a curve through three neighbours gives the fraction.
+    const double here = compare(bestX, bestY, 1e9);
     const auto fraction = [&](int ax, int ay) {
-        const double before = mismatch(from, to, area, bestX - ax, bestY - ay, step, nullptr);
-        const double after = mismatch(from, to, area, bestX + ax, bestY + ay, step, nullptr);
-        const double here = mismatch(from, to, area, bestX, bestY, step, nullptr);
+        const double before = compare(bestX - ax, bestY - ay, 1e9);
+        const double after = compare(bestX + ax, bestY + ay, 1e9);
         const double bend = before + after - 2 * here;
         if (before > 1e8 || after > 1e8 || bend < 0.4) return 0.0f;
         const float part = float(std::clamp((before - after) / (2 * bend), -0.5, 0.5));
@@ -380,15 +455,7 @@ void Healer::heal(size_t index) {
             }
         }
         std::vector<std::vector<Find>> finds(tiles.size());
-        std::atomic<size_t> nextTile{0};
-        const auto work = [&] {
-            for (size_t t; (t = nextTile++) < tiles.size();) searchTile(frame, a, tiles[t], others, finds[t]);
-        };
-        std::vector<std::thread> helpers;
-        const unsigned cores = std::clamp(std::thread::hardware_concurrency(), 1u, 8u);
-        for (unsigned c = 1; c < cores; ++c) helpers.emplace_back(work);
-        work();
-        for (std::thread& helper : helpers) helper.join();
+        inParallel(tiles.size(), [&](size_t t) { searchTile(frame, a, tiles[t], others, finds[t]); });
 
         // For each pixel take the middle of what was found, so that a few wrong
         // finds do no harm, and average the ones that agree with it.

@@ -6,9 +6,13 @@
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
+#include <QCheckBox>
+#include <QComboBox>
 #include <QtTest>
+#include <cmath>
 
 #include "app/editor_page.h"
+#include "app/home_page.h"
 #include "app/main_window.h"
 #include "app/player.h"
 #include "engine/process.h"
@@ -64,11 +68,11 @@ private slots:
         player->seek(1);
         QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 1) < 0.1, 5000);
 
-        QSignalSpy finished(&window.cleaner(), &Cleaner::finished);
+        QSignalSpy finished(&window.queue(), &Queue::allEnded);
         QTest::mouseClick(button(editor, "Quick Clean"), Qt::LeftButton);
-        QVERIFY(window.cleaner().isBusy());
+        QVERIFY(window.queue().isBusy());
         QVERIFY(finished.wait(60000));
-        QVERIFY(!window.cleaner().isBusy());
+        QVERIFY(!window.queue().isBusy());
         const Reel reel = window.library().reels().first();
         QVERIFY(reel.isClean());
         QVERIFY(std::abs(reel.secondsCut - 3.9) < 0.05);
@@ -88,10 +92,10 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(player->position() > 2.8 && player->position() < 3.05, 5000);
 
         const QString saved = folder_.path() + "/saved.mp4";
-        QCOMPARE(editor->saveTo(saved), QString());
+        QCOMPARE(window.library().saveClean(reel.id, saved), QString());
         QCOMPARE(contents(saved), contents(reel.clean));
         // Never over the original, even if asked.
-        QVERIFY(!editor->saveTo(reel_).isEmpty());
+        QVERIFY(!window.library().saveClean(reel.id, reel_).isEmpty());
         QCOMPARE(contents(reel_), before);
         QCOMPARE(QDir(folder_.path()).entryList({"*.part"}, QDir::Files | QDir::Hidden).size(), 0);
     }
@@ -100,7 +104,7 @@ private slots:
         MainWindow window(library());
         window.show();
         window.addReels({reel_});
-        QSignalSpy cancelled(&window.cleaner(), &Cleaner::cancelled);
+        QSignalSpy cancelled(&window.queue(), &Queue::allEnded);
         QTest::mouseClick(button(window.editor(), "Quick Clean"), Qt::LeftButton);
         QTest::mouseClick(button(window.editor(), "Cancel"), Qt::LeftButton);
         QVERIFY(cancelled.wait(60000));
@@ -108,6 +112,101 @@ private slots:
         const QString id = window.library().reels().first().id;
         QCOMPARE(QDir(library() + "/" + id).entryList(QDir::Files | QDir::Hidden), QStringList{"picture.jpg"});
         QVERIFY(button(window.editor(), "Quick Clean")->isVisible());
+    }
+
+    void cleansManyAtOnce() {
+        // A folder with two good reels, and one that breaks after it was added.
+        QDir(folder_.path()).mkdir("many");
+        const QString many = folder_.path() + "/many";
+        for (const char* name : {"/one.mp4", "/two.mp4", "/three.mp4"}) QVERIFY(QFile::copy(reel_, many + name));
+        MainWindow window(library());
+        window.show();
+        window.addReels({many});
+        QCOMPARE(window.library().reels().size(), 3);
+        QVERIFY(window.home()->isVisible());  // several reels stay on the first screen
+        QVERIFY(QFile::resize(many + "/two.mp4", 1000));
+
+        QSignalSpy ended(&window.queue(), &Queue::allEnded);
+        QTest::mouseClick(button(window.home(), "Clean all 3"), Qt::LeftButton);
+        QVERIFY(window.queue().isBusy());
+        QVERIFY(ended.wait(120000));
+        QCOMPARE(window.queue().count(Queue::Step::Cleaned), 2);
+        QCOMPARE(window.queue().count(Queue::Step::Failed), 1);
+        QVERIFY(button(window.home(), "Clean all")->isEnabled());  // the broken one can be tried again
+
+        // Saving twice must not replace anything.
+        QDir(folder_.path()).mkdir("saved");
+        window.downloadAll(folder_.path() + "/saved");
+        window.downloadAll(folder_.path() + "/saved");
+        QCOMPARE(QDir(folder_.path() + "/saved").entryList(QDir::Files | QDir::Hidden),
+                 (QStringList{"one_clean.mp4", "one_clean_2.mp4", "three_clean.mp4", "three_clean_2.mp4"}));
+    }
+
+    void cancelsAll() {
+        QDir(folder_.path()).mkdir("stop");
+        const QString many = folder_.path() + "/stop";
+        for (const char* name : {"/one.mp4", "/two.mp4"}) QVERIFY(QFile::copy(reel_, many + name));
+        MainWindow window(library());
+        window.show();
+        window.addReels({many});
+        QSignalSpy ended(&window.queue(), &Queue::allEnded);
+        QTest::mouseClick(button(window.home(), "Clean all 2"), Qt::LeftButton);
+        QTest::mouseClick(button(window.home(), "Cancel all"), Qt::LeftButton);
+        QVERIFY(ended.wait(60000));
+        QCOMPARE(window.queue().count(Queue::Step::Stopped), 2);
+        for (const Reel& reel : window.library().reels()) QVERIFY(!reel.isClean());
+    }
+
+    void marksByHand() {
+        QString id;
+        {
+            MainWindow window(library());
+            window.show();
+            window.addReels({reel_});
+            EditorPage* editor = window.editor();
+            id = editor->current();
+            auto* player = editor->findChild<Player*>();
+            QTRY_VERIFY_WITH_TIMEOUT(!player->picture().isNull(), 10000);
+            QTest::mouseClick(button(editor, "Mark it by hand"), Qt::LeftButton);
+            const QRectF area = player->pictureArea();
+            const auto at = [&](double x, double y) { return (area.topLeft() + QPointF(x * area.width(), y * area.height())).toPoint(); };
+            QTest::mousePress(player, Qt::LeftButton, {}, at(0.8, 0.15));
+            QTest::mouseMove(player, at(0.9, 0.2));
+            QTest::mouseRelease(player, Qt::LeftButton, {}, at(0.98, 0.3));
+            QTest::mouseClick(player, Qt::LeftButton, {}, at(0.5, 0.5));  // a click is not a box
+            const auto& marks = window.library().reels().first().marks;
+            QCOMPARE(int(marks.size()), 1);
+            QVERIFY(std::abs(marks[0].x - 0.8) < 0.02 && std::abs(marks[0].width - 0.18) < 0.02);
+            QVERIFY(std::abs(marks[0].y - 0.15) < 0.02 && std::abs(marks[0].height - 0.15) < 0.02);
+            QVERIFY(!player->isPlaying());
+            QTest::mouseClick(button(editor, "Done"), Qt::LeftButton);
+
+            QSignalSpy ended(&window.queue(), &Queue::allEnded);
+            QTest::mouseClick(button(editor, "Quick Clean"), Qt::LeftButton);
+            QVERIFY(ended.wait(60000));
+            QVERIFY(window.library().reels().first().watermarkRemoved);
+        }
+        Library again(library());
+        QCOMPARE(int(again.find(id)->marks.size()), 1);  // and it is remembered
+        QVERIFY(!std::isfinite(again.find(id)->marks[0].to));
+    }
+
+    void remembersChoices() {
+        {
+            MainWindow window(library());
+            window.show();
+            window.addReels({reel_});
+            QVERIFY(window.library().choices().cutEndCard);
+            window.editor()->findChildren<QCheckBox*>().first()->click();
+            auto* method = window.editor()->findChild<QComboBox*>();
+            method->setCurrentIndex(1);
+            emit method->activated(1);
+        }
+        MainWindow again(library());
+        QVERIFY(!again.library().choices().cutEndCard);
+        QVERIFY(again.library().choices().removeWatermark);
+        QCOMPARE(again.library().choices().method, storylab::Method::Blur);
+        QCOMPARE(again.editor()->findChild<QComboBox*>()->currentIndex(), 1);
     }
 
     void remembersReels() {

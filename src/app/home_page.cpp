@@ -8,12 +8,14 @@
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QVBoxLayout>
 #include <functional>
 
 #include "app/library.h"
+#include "app/queue.h"
 #include "app/theme.h"
 
 namespace {
@@ -41,20 +43,22 @@ protected:
         p.setPen(hasFocus() ? QPen(Qt::white, 2) : QPen(Qt::NoPen));
         p.setBrush(gradient);
         p.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 12, 12);
-        theme::icon(theme::Icon::Sparkle, Qt::white).paint(&p, QRect(width() / 2 - 20, 42, 40, 40));
+        theme::icon(theme::Icon::Sparkle, Qt::white).paint(&p, QRect(width() / 2 - 20, height() / 2 - 53, 40, 40));
         p.setPen(Qt::white);
         QFont big = font();
         big.setPixelSize(17);
         big.setWeight(QFont::DemiBold);
         p.setFont(big);
-        p.drawText(QRect(0, 92, width(), 26), Qt::AlignCenter, "Clean a reel");
+        p.drawText(QRect(0, height() / 2 - 3, width(), 26), Qt::AlignCenter, "Clean a reel");
         QFont small = font();
         small.setPixelSize(13);
         p.setFont(small);
         p.setPen(QColor(255, 255, 255, 210));
-        p.drawText(QRect(0, 120, width(), 22), Qt::AlignCenter, "Drop your reels here, or click to choose them");
+        p.drawText(QRect(0, height() / 2 + 25, width(), 22), Qt::AlignCenter, "Drop your reels here, or click to choose them");
     }
 };
+
+}  // namespace
 
 // One reel: its picture, name and what was done.
 class ReelCard : public QWidget {
@@ -73,6 +77,15 @@ public:
         more_->setGeometry(kCardWidth - 38, 152, 30, 30);
     }
     QPushButton* moreButton() const { return more_; }
+    const Reel& reel() const { return reel_; }
+    // "done" above 0 shows a thin progress line on the card.
+    void setStatus(const QString& text, const QColor& colour, double done = 0) {
+        if (text == status_ && colour == colour_ && done == done_) return;
+        status_ = text;
+        colour_ = colour;
+        done_ = done;
+        update();
+    }
     std::function<void()> opened;
 
 protected:
@@ -116,8 +129,15 @@ protected:
         p.drawText(QRect(12, 145, width() - 56, 20), Qt::AlignVCenter,
                    p.fontMetrics().elidedText(reel_.name(), Qt::ElideRight, width() - 56));
         p.setFont(small);
-        p.setPen(reel_.isClean() ? theme::kGood : theme::kQuiet);
-        p.drawText(QRect(12, 167, width() - 56, 18), Qt::AlignVCenter, reel_.isClean() ? "Clean" : "Not cleaned yet");
+        p.setPen(colour_);
+        p.drawText(QRect(12, 167, width() - 56, 18), Qt::AlignVCenter, status_);
+        if (done_ > 0) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(QColor(0, 0, 0, 150));
+            p.drawRect(QRectF(0, 132, width(), 4));
+            p.setBrush(theme::kAccent);
+            p.drawRect(QRectF(0, 132, width() * done_, 4));
+        }
     }
     void enterEvent(QEnterEvent*) override { update(); }
     void leaveEvent(QEvent*) override { update(); }
@@ -136,11 +156,13 @@ private:
     Reel reel_;
     QImage picture_;
     QPushButton* more_;
+    QString status_;
+    QColor colour_;
+    double done_ = 0;
 };
 
-}  // namespace
-
-HomePage::HomePage(Library* library, QWidget* parent) : QWidget(parent), library_(library) {
+HomePage::HomePage(Library* library, Queue* queue, QWidget* parent)
+    : QWidget(parent), library_(library), queue_(queue) {
     setObjectName("page");
     setAttribute(Qt::WA_StyledBackground);
     auto* row = new QHBoxLayout(this);
@@ -181,6 +203,7 @@ HomePage::HomePage(Library* library, QWidget* parent) : QWidget(parent), library
     auto* title = new QLabel("Start creating");
     title->setObjectName("title");
     auto* start = new StartCard(this);
+    start_ = start;
     connect(start, &QPushButton::clicked, this, &HomePage::chooseReels);
     count_ = new QLabel;
     count_->setObjectName("heading");
@@ -200,40 +223,159 @@ HomePage::HomePage(Library* library, QWidget* parent) : QWidget(parent), library
     main->addWidget(title);
     main->addWidget(start);
     main->addSpacing(12);
-    main->addWidget(count_);
+
+    // What is being cleaned now, and afterwards how it went.
+    banner_ = new QWidget;
+    banner_->setObjectName("banner");
+    banner_->setAttribute(Qt::WA_StyledBackground);
+    banner_->setMaximumWidth(720);
+    auto* bannerColumn = new QVBoxLayout(banner_);
+    bannerColumn->setContentsMargins(16, 12, 12, 12);
+    bannerColumn->setSpacing(8);
+    auto* bannerRow = new QHBoxLayout;
+    bannerText_ = new QLabel;
+    bannerText_->setWordWrap(true);
+    bannerCancel_ = new QPushButton("Cancel all");
+    bannerClose_ = new QPushButton("OK");
+    for (QPushButton* button : {bannerCancel_, bannerClose_}) button->setFocusPolicy(Qt::TabFocus);
+    bannerRow->addWidget(bannerText_, 1);
+    bannerRow->addWidget(bannerCancel_);
+    bannerRow->addWidget(bannerClose_);
+    bannerProgress_ = new QProgressBar;
+    bannerProgress_->setTextVisible(false);
+    bannerProgress_->setRange(0, 1000);
+    bannerColumn->addLayout(bannerRow);
+    bannerColumn->addWidget(bannerProgress_);
+    connect(bannerCancel_, &QPushButton::clicked, queue_, &Queue::cancelAll);
+    connect(bannerClose_, &QPushButton::clicked, this, [this] {
+        message_.clear();
+        queue_->forget();
+        refreshQueue();
+    });
+    main->addWidget(banner_);
+
+    auto* heading = new QHBoxLayout;
+    cleanAll_ = new QPushButton;
+    cleanAll_->setObjectName("primary");
+    cleanAll_->setToolTip("Cleans every reel that is not clean yet, one after another");
+    downloadAll_ = new QPushButton;
+    downloadAll_->setToolTip("Saves all clean reels in one folder");
+    for (QPushButton* button : {cleanAll_, downloadAll_}) button->setFocusPolicy(Qt::TabFocus);
+    connect(cleanAll_, &QPushButton::clicked, this, [this] {
+        QStringList ids;
+        // The oldest first, which is the order they were added in.
+        for (const Reel& reel : library_->reels()) {
+            if (!reel.isClean()) ids.prepend(reel.id);
+        }
+        message_.clear();
+        queue_->add(ids);
+    });
+    connect(downloadAll_, &QPushButton::clicked, this, &HomePage::downloadAll);
+    heading->addWidget(count_, 1);
+    heading->addWidget(downloadAll_);
+    heading->addWidget(cleanAll_);
+    main->addLayout(heading);
     main->addWidget(empty_);
     main->addWidget(scroll, 1);
     row->addLayout(main, 1);
 
     connect(library_, &Library::changed, this, &HomePage::refresh);
+    connect(queue_, &Queue::changed, this, &HomePage::refreshQueue);
     refresh();
 }
 
 void HomePage::refresh() {
-    qDeleteAll(cards_);
+    for (ReelCard* card : cards_) {
+        card->hide();
+        card->deleteLater();
+    }
     cards_.clear();
     for (const Reel& reel : library_->reels()) {
         auto* card = new ReelCard(reel, library_->thumbnail(reel.id), grid_);
         const QString id = reel.id;
         // Let the click finish first, because opening a reel changes the page.
         card->opened = [this, id] { QMetaObject::invokeMethod(this, [this, id] { emit openReel(id); }, Qt::QueuedConnection); };
-        connect(card->moreButton(), &QPushButton::clicked, this, [this, id, button = card->moreButton()] {
-            QMenu menu(this);
-            const QAction* open = menu.addAction("Open");
-            const QAction* remove = menu.addAction("Remove from StoryLab");
-            const QAction* chosen = menu.exec(button->mapToGlobal(QPoint(0, button->height())));
-            if (chosen == open) {
-                emit openReel(id);
-            } else if (chosen == remove) {
-                // Let the menu finish first, because this changes the page.
-                QMetaObject::invokeMethod(this, [this, id] { emit removeReel(id); }, Qt::QueuedConnection);
-            }
+        connect(card->moreButton(), &QPushButton::clicked, card, [this, id, card] {
+            auto* menu = new QMenu(card);
+            menu->setAttribute(Qt::WA_DeleteOnClose);
+            // Let the menu close first, because these change the page.
+            connect(menu->addAction("Open"), &QAction::triggered, this, [this, id] { emit openReel(id); }, Qt::QueuedConnection);
+            connect(menu->addAction("Remove from StoryLab"), &QAction::triggered, this, [this, id] { emit removeReel(id); },
+                    Qt::QueuedConnection);
+            QPushButton* const button = card->moreButton();
+            menu->popup(button->mapToGlobal(QPoint(0, button->height())));
         });
         cards_.append(card);
     }
     count_->setText(cards_.isEmpty() ? "Your reels" : QString("Your reels  %1").arg(cards_.size()));
     empty_->setVisible(cards_.isEmpty());
     arrange();
+    refreshQueue();
+}
+
+void HomePage::showMessage(const QString& text) {
+    message_ = text;
+    refreshQueue();
+}
+
+void HomePage::refreshQueue() {
+    using Step = Queue::Step;
+    int clean = 0, toClean = 0;
+    for (ReelCard* card : cards_) {
+        const Reel& reel = card->reel();
+        ++(reel.isClean() ? clean : toClean);
+        const Queue::Item* const item = queue_->find(reel.id);
+        if (item && item->step == Step::Waiting) {
+            card->setStatus("Waiting", theme::kQuiet);
+        } else if (item && item->step == Step::Working) {
+            card->setStatus(QString("Cleaning... %1%").arg(int(item->done * 100)), theme::kText, std::max(0.01, item->done));
+        } else if (item && item->step == Step::Failed) {
+            card->setStatus("Could not be cleaned", QColor(0xff, 0x8a, 0x80));
+        } else if (item && item->step == Step::Nothing && !reel.isClean()) {
+            card->setStatus("Nothing to clean", theme::kQuiet);
+        } else {
+            card->setStatus(reel.isClean() ? "Clean" : "Not cleaned yet", reel.isClean() ? theme::kGood : theme::kQuiet);
+        }
+    }
+    const bool busy = queue_->isBusy();
+    cleanAll_->setText(toClean > 1 ? QString("Clean all %1").arg(toClean) : QString("Clean all"));
+    cleanAll_->setEnabled(toClean > 0 && !busy);
+    downloadAll_->setText(clean > 1 ? QString("Download all %1").arg(clean) : QString("Download all"));
+    downloadAll_->setEnabled(clean > 0 && !busy);
+    cleanAll_->setVisible(!cards_.isEmpty());
+    downloadAll_->setVisible(!cards_.isEmpty());
+
+    const QVector<Queue::Item>& items = queue_->items();
+    bannerProgress_->setVisible(busy);
+    bannerCancel_->setVisible(busy);
+    bannerClose_->setVisible(!busy);
+    if (busy) {
+        for (int i = 0; i < items.size(); ++i) {
+            if (items[i].step != Step::Working) continue;
+            bannerText_->setText(items.size() == 1 ? "Cleaning " + items[i].name
+                                                   : QString("Cleaning %1 of %2: %3").arg(i + 1).arg(items.size()).arg(items[i].name));
+        }
+        bannerProgress_->setValue(int(queue_->done() * 1000));
+    } else if (!message_.isEmpty()) {
+        bannerText_->setText(message_);
+    } else {
+        QStringList parts, problems;
+        const auto add = [&](Step step, const QString& text) {
+            if (const int count = queue_->count(step)) parts << QString("%1 %2").arg(count).arg(text);
+        };
+        add(Step::Cleaned, "cleaned");
+        add(Step::Nothing, "had nothing to clean");
+        add(Step::Failed, "could not be cleaned");
+        add(Step::Stopped, "stopped");
+        for (const Queue::Item& item : items) {
+            if (item.step == Step::Failed) problems << item.name + ": " + item.problem;
+        }
+        QString text = parts.join(", ") + ".";
+        if (!problems.isEmpty()) text += "\n" + problems.join("\n");
+        bannerText_->setText(text);
+    }
+    // The editor already says how one reel went.
+    banner_->setVisible(busy || !message_.isEmpty() || items.size() > 1 || queue_->count(Step::Failed) > 0);
 }
 
 void HomePage::arrange() {
@@ -247,5 +389,6 @@ void HomePage::arrange() {
 
 void HomePage::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
+    start_->setFixedHeight(height() < 740 ? 130 : 190);  // leave room for the reels
     arrange();
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(storylab VERSION 0.4.0 LANGUAGES CXX)
+project(storylab VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,9 +14,12 @@ endif()
 add_library(storylab_engine STATIC
   src/engine/clean.cpp
   src/engine/end_card.cpp
+  src/engine/fill.cpp
   src/engine/frames.cpp
   src/engine/healer.cpp
+  src/engine/marks.cpp
   src/engine/process.cpp
+  src/engine/score.cpp
   src/engine/video_info.cpp
   src/engine/watermark.cpp
 )
@@ -41,6 +44,7 @@ if(Qt6_FOUND)
     src/app/main_window.cpp src/app/main_window.h
     src/app/pictures.cpp
     src/app/player.cpp src/app/player.h
+    src/app/queue.cpp src/app/queue.h
     src/app/theme.cpp
     src/app/timeline.cpp src/app/timeline.h
   )
@@ -73,7 +77,8 @@ if(BUILD_TESTING)
   # One entry per test, so ctest can run them at the same time.
   foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order removes-watermark brings-back-hidden-picture
           leaves-no-ghost late-swap
-          never-overwrites progress-and-cancel clear-errors command)
+          never-overwrites progress-and-cancel marked-by-hand biggest-free-part score many-at-once
+          clear-errors command)
     add_test(NAME ${name} COMMAND storylab_tests $<TARGET_FILE:storylab> ${name})
   endforeach()
 
