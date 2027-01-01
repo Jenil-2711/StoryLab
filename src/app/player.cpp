@@ -1,5 +1,7 @@
 #include "app/player.h"
 
+#include <QAudioDevice>
+#include <QMediaDevices>
 #include <QPainter>
 #include <QUrl>
 #include <QVideoFrame>
@@ -14,7 +16,8 @@ Player::Player(QWidget* parent) : QWidget(parent) {
         version.player = new QMediaPlayer(this);
         version.sound = new QAudioOutput(this);
         version.sink = new QVideoSink(this);
-        version.player->setAudioOutput(version.sound);
+        // Without speakers, some versions of Qt crash when they play sound.
+        if (!QMediaDevices::defaultAudioOutput().isNull()) version.player->setAudioOutput(version.sound);
         version.player->setVideoSink(version.sink);
         connect(version.sink, &QVideoSink::videoFrameChanged, this, [this, i](const QVideoFrame& frame) {
             if (!frame.isValid()) return;
@@ -29,10 +32,22 @@ Player::Player(QWidget* parent) : QWidget(parent) {
         connect(version.player, &QMediaPlayer::durationChanged, this, [this, i](qint64 ms) {
             if (i == shown_) emit durationChanged(ms / 1000.0);
         });
+        connect(version.player, &QMediaPlayer::mediaStatusChanged, this, [this, i](QMediaPlayer::MediaStatus status) {
+            const bool ready = status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia;
+            if (ready && versions_[i].startAt >= 0) goTo(versions_[i], versions_[i].startAt);
+        });
         connect(version.player, &QMediaPlayer::playbackStateChanged, this, [this, i] {
             if (i == shown_) emit playingChanged(isPlaying());
         });
     }
+}
+
+// Goes there now, or as soon as the video is ready. Stays just before the end,
+// because the clean reel is shorter than the original.
+void Player::goTo(Version& version, qint64 ms) {
+    const qint64 length = version.player->duration();
+    version.startAt = length > 0 ? -1 : ms;
+    if (length > 0) version.player->setPosition(std::clamp<qint64>(ms, 0, std::max<qint64>(0, length - 40)));
 }
 
 void Player::open(const QString& original, const QString& clean) {
@@ -41,6 +56,9 @@ void Player::open(const QString& original, const QString& clean) {
         Version& version = versions_[i];
         const QUrl url = files[i].isEmpty() ? QUrl() : QUrl::fromLocalFile(files[i]);
         if (version.player->source() == url) continue;
+        // A new clean copy of the same reel goes on where the old one was.
+        const bool same = i == 1 && !url.isEmpty() && !version.player->source().isEmpty();
+        version.startAt = same ? version.player->position() : -1;
         version.player->stop();
         version.picture = QImage();
         version.player->setSource(url);
@@ -62,7 +80,7 @@ void Player::showClean(bool clean) {
     versions_[shown_].player->pause();
     shown_ = next;
     QMediaPlayer* player = versions_[next].player;
-    player->setPosition(std::min(at, std::max<qint64>(0, player->duration() - 40)));
+    goTo(versions_[next], at);
     if (playing) player->play();
     emit durationChanged(duration());
     emit positionChanged(position());

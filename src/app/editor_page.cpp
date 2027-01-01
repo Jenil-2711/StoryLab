@@ -392,9 +392,10 @@ void EditorPage::refreshPanel() {
         say("Another reel is being cleaned. This one can go next.");
     } else if (reel->isClean()) {
         QStringList done;
-        if (reel->secondsCut > 0) done << QString("Cut %1 seconds of end card").arg(reel->secondsCut, 0, 'f', 1);
-        if (reel->watermarkRemoved) done << "Removed the watermark";
-        say("✓ " + done.join("\n✓ "), "good");
+        done << (reel->secondsCut > 0 ? QString("✓ Cut %1 seconds of end card").arg(reel->secondsCut, 0, 'f', 1)
+                                      : QString("– No end card was cut"));
+        done << (reel->watermarkRemoved ? "✓ Removed the watermark" : "– No watermark was removed");
+        say(done.join("\n"), "good");
     } else if (!something) {
         say("Choose at least one thing to clean.");
     } else if (message_->objectName() != "problem") {

@@ -20,10 +20,12 @@ The look was agreed from a preview before it was finished. It is inspired by the
 
 ## What went wrong on the way
 - An app opened from Finder cannot find ffmpeg, because it does not know where Homebrew puts things. StoryLab now looks there itself, and says so if ffmpeg is missing.
-- One of the video plugins on Linux crashed in the tests. The tests now use the same one as a Mac.
+- After cleaning, the video jumped back to the start, because the new video was not ready yet when it was told where to go. It now waits until the video is ready.
+- On Linux, Qt crashed when a video with sound was played without speakers. StoryLab now leaves the sound off then.
+- On a Mac, video does not play on the pretend screen that tests use. There the tests open a real window.
 
 ## How it is checked
-Tests press the real buttons on a pretend screen: clean, cancel and download. They check that cancelling leaves no files, that reels are remembered, and that the original is unchanged.
+Tests press the real buttons: clean, cancel, before, after and download. They check that the picture changes while paused, that before and after stay at the same moment, that cancelling leaves no files, that reels are remembered, and that the original is unchanged.
 
 ## What was learned
 Keeping the engine separate from the command paid off. The window needed almost no changes to it.

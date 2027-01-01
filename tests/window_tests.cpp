@@ -59,6 +59,11 @@ private slots:
         QPushButton* download = button(editor, "Download");
         QVERIFY(!download->isEnabled());
 
+        auto* player = editor->findChild<Player*>();
+        QTRY_VERIFY_WITH_TIMEOUT(!player->picture().isNull(), 10000);
+        player->seek(1);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 1) < 0.1, 5000);
+
         QSignalSpy finished(&window.cleaner(), &Cleaner::finished);
         QTest::mouseClick(button(editor, "Quick Clean"), Qt::LeftButton);
         QVERIFY(window.cleaner().isBusy());
@@ -68,6 +73,19 @@ private slots:
         QVERIFY(reel.isClean());
         QVERIFY(std::abs(reel.secondsCut - 3.9) < 0.05);
         QVERIFY(download->isEnabled());
+
+        // The clean reel is shown at the same moment, and so is the original.
+        QVERIFY(player->isShowingClean());
+        QTRY_VERIFY_WITH_TIMEOUT(!player->picture().isNull() && std::abs(player->position() - 1) < 0.1, 10000);
+        QVERIFY(std::abs(player->duration() - 3) < 0.1);
+        QTest::mouseClick(button(editor, "Before"), Qt::LeftButton);
+        QVERIFY(!player->isShowingClean());
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 1) < 0.1, 5000);
+        // Further on, where the clean reel has already ended.
+        player->seek(5);
+        QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 5) < 0.1, 5000);
+        QTest::mouseClick(button(editor, "After"), Qt::LeftButton);
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 2.8 && player->position() < 3.05, 5000);
 
         const QString saved = folder_.path() + "/saved.mp4";
         QCOMPARE(editor->saveTo(saved), QString());
@@ -116,7 +134,13 @@ private slots:
         file.write("not a video");
         file.close();
         Library library1(library());
-        QVERIFY_EXCEPTION_THROWN(library1.add(notes), storylab::Error);
+        bool refused = false;
+        try {
+            library1.add(notes);
+        } catch (const storylab::Error&) {
+            refused = true;
+        }
+        QVERIFY(refused);
         QVERIFY(library1.reels().isEmpty());
     }
 
@@ -125,12 +149,20 @@ private slots:
         window.show();
         window.addReels({reel_});
         auto* player = window.editor()->findChild<Player*>();
-        QTRY_VERIFY_WITH_TIMEOUT(player->hasPicture(), 10000);
+        // All of this is without pressing play.
+        QTRY_VERIFY_WITH_TIMEOUT(!player->picture().isNull(), 10000);
+        const QImage first = player->picture().copy();
         QVERIFY(player->duration() > 6);
         player->seek(1);
         QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 1) < 0.1, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->picture() != first, 5000);
+        const QImage second = player->picture().copy();
         player->step(3);
         QTRY_VERIFY_WITH_TIMEOUT(std::abs(player->position() - 1.1) < 0.05, 5000);
+        QTRY_VERIFY_WITH_TIMEOUT(player->picture() != second, 5000);
+        QVERIFY(!player->isPlaying());
+        player->togglePlay();
+        QTRY_VERIFY_WITH_TIMEOUT(player->position() > 1.5, 5000);
     }
 };
 

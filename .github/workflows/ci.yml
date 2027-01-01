@@ -32,7 +32,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - name: Install ffmpeg and Qt
-        run: brew install ffmpeg qt
+        run: brew install ffmpeg qtmultimedia
       - name: Build
         run: cmake -S . -B build && cmake --build build --parallel
       - name: Test

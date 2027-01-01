@@ -28,7 +28,7 @@ public:
     double duration() const;
     void seek(double seconds);
 
-    bool hasPicture() const { return !versions_[shown_].picture.isNull(); }
+    const QImage& picture() const { return versions_[shown_].picture; }  // the one on screen
 
 signals:
     void positionChanged(double seconds);
@@ -45,7 +45,10 @@ private:
         QAudioOutput* sound = nullptr;
         QVideoSink* sink = nullptr;
         QImage picture;
+        qint64 startAt = -1;  // where to go as soon as the video is ready
     };
+    static void goTo(Version& version, qint64 ms);
+
     Version versions_[2];  // 0: original, 1: clean
     int shown_ = 0;
 };
