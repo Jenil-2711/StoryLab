@@ -23,6 +23,9 @@ struct Reel {
 
     QString name() const;
     bool isClean() const { return !clean.isEmpty(); }
+    // The clean copy if there is one, or else the original.
+    QString file() const { return isClean() ? clean : original; }
+    double length() const { return isClean() ? cleanDuration : duration; }
 };
 
 // What to do with every reel. Remembered between visits.
@@ -56,6 +59,7 @@ public:
 
     QImage thumbnail(const QString& id) const;
 
+    bool owns(const QString& file) const;  // true: an original, or one of our copies
     // Copies a clean reel to a file, and never over an original. Returns a
     // problem in plain words, or nothing.
     QString saveClean(const QString& id, const QString& file) const;

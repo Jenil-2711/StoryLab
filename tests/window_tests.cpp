@@ -8,14 +8,20 @@
 #include <QTemporaryDir>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QElapsedTimer>
 #include <QtTest>
 #include <cmath>
 
+#include "app/clip_timeline.h"
 #include "app/editor_page.h"
+#include "app/exporter.h"
 #include "app/home_page.h"
 #include "app/main_window.h"
 #include "app/player.h"
+#include "app/project_page.h"
+#include "app/stage.h"
 #include "engine/process.h"
+#include "engine/video_info.h"
 
 class WindowTests : public QObject {
     Q_OBJECT
@@ -207,6 +213,162 @@ private slots:
         QVERIFY(again.library().choices().removeWatermark);
         QCOMPARE(again.library().choices().method, storylab::Method::Blur);
         QCOMPARE(again.editor()->findChild<QComboBox*>()->currentIndex(), 1);
+    }
+
+    void editsClips() {
+        const ProjectClip ten{"a", 0, 10, storylab::Fit::ShowAll}, four{"b", 2, 6, storylab::Fit::ShowAll};
+        Edit edit;
+        edit.insert(0, ten);
+        edit.insert(1, four);
+        QCOMPARE(edit.length(), 14.0);
+        QVERIFY(edit.split(4));
+        QCOMPARE(edit.clips().size(), 3);
+        QCOMPARE(edit.clips()[0].end, 4.0);
+        QCOMPARE(edit.clips()[1].start, 4.0);
+        QCOMPARE(edit.length(), 14.0);  // splitting loses nothing
+        QVERIFY(!edit.split(4));        // there is a cut already
+        QVERIFY(!edit.split(0));
+        edit.move(2, 0);
+        QCOMPARE(edit.clips()[0].reel, QString("b"));
+        QCOMPARE(edit.startOf(1), 4.0);
+        double inside = 0;
+        QCOMPARE(edit.at(5, &inside), 1);
+        QCOMPARE(inside, 1.0);
+        QCOMPARE(edit.at(14), 2);  // the very end belongs to the last clip
+
+        const auto before = edit.clips();
+        edit.beginTrim();
+        for (double end = 6; end > -5; end -= 0.7) edit.trim(0, 2, end, 8);
+        QVERIFY(std::abs(edit.clips()[0].length() - Edit::kShortest) < 0.001);  // never shorter
+        edit.trim(0, 2, 100, 8);
+        QCOMPARE(edit.clips()[0].end, 8.0);  // and never past the end of the reel
+        edit.undo();
+        QVERIFY(edit.clips() == before);  // a whole drag is one step
+        edit.redo();
+        QCOMPARE(edit.clips()[0].end, 8.0);
+        while (edit.canUndo()) edit.undo();
+        QVERIFY(edit.clips().isEmpty());
+        while (edit.canRedo()) edit.redo();
+        QCOMPARE(edit.clips()[0].end, 8.0);
+    }
+
+    void makesAVideo() {
+        const QByteArray original = contents(reel_);
+        const QString wide = folder_.path() + "/wide.mp4";
+        QCOMPARE(storylab::run({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=blue:s=480x270:r=25:d=4", "-pix_fmt", "yuv420p",
+                                wide.toStdString()}).exitCode, 0);
+        QString id;
+        {
+            MainWindow window(library());
+            window.show();
+            window.activateWindow();  // keys only go to the window in front
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            window.library().add(reel_);
+            window.library().add(wide);
+            QTest::mouseClick(button(window.home(), ""), Qt::LeftButton);  // New project, which draws its own words
+            ProjectPage* page = window.project();
+            QTRY_VERIFY(page->isVisible());
+            id = page->current();
+            QVERIFY(!button(page, "Export")->isEnabled());
+            const QString first = window.library().reels()[1].id, second = window.library().reels()[0].id;
+            page->addReel(first);
+            page->addReel(second);
+            ClipTimeline* line = page->timeline();
+            const auto clips = [&] { return page->edit().clips(); };
+            QCOMPARE(clips().size(), 2);
+            const double whole = page->edit().length();
+
+            // Trim the end of the blue clip by 2 seconds, with the mouse.
+            page->stage()->seek(7.5);
+            const auto drag = [&](QPointF from, QPointF to) {
+                QTest::mousePress(line, Qt::LeftButton, {}, from.toPoint());
+                QTest::mouseMove(line, ((from + to) / 2).toPoint());
+                QTest::mouseMove(line, to.toPoint());
+                QTest::mouseRelease(line, Qt::LeftButton, {}, to.toPoint());
+            };
+            QTest::mouseClick(line, Qt::LeftButton, {}, line->clipArea(1).center().toPoint());
+            QCOMPARE(line->chosen(), 1);
+            QPointF end(line->clipArea(1).right() + 5, line->clipArea(1).center().y());
+            drag(end, end - QPointF(124, 0));
+            QVERIFY2(std::abs(clips()[1].end - 2) < 0.05, qPrintable(QString::number(clips()[1].end)));
+            QVERIFY(page->stage()->position() <= page->edit().length());
+            // And its start by half a second.
+            const QPointF start(line->clipArea(1).left() - 5, line->clipArea(1).center().y());
+            drag(start, start + QPointF(31, 0));
+            QVERIFY2(std::abs(clips()[1].start - 0.5) < 0.05, qPrintable(QString::number(clips()[1].start)));
+
+            // Drag it to the front.
+            page->stage()->seek(6.9);
+            const QPointF middle = line->clipArea(1).center();
+            drag(middle, QPointF(line->clipArea(0).left() + 20, middle.y()));
+            QCOMPARE(clips()[0].reel, second);
+            QCOMPARE(line->chosen(), 0);
+
+            // Split the other one and delete its second half.
+            page->stage()->seek(1.5 + 2);
+            QTest::mouseClick(button(page, "Split"), Qt::LeftButton);
+            QCOMPARE(clips().size(), 3);
+            QCOMPARE(line->chosen(), 2);
+            QTest::keyClick(page, Qt::Key_Backspace);
+            QCOMPARE(clips().size(), 2);
+            QVERIFY(std::abs(page->edit().length() - 3.5) < 0.05);
+
+            // All the way back, and forward again.
+            const auto made = clips();
+            for (int i = 0; i < 5; ++i) QTest::keySequence(page, QKeySequence::Undo);
+            QVERIFY(std::abs(page->edit().length() - whole) < 0.001);
+            for (int i = 0; i < 5; ++i) QTest::keySequence(page, QKeySequence::Redo);
+            QVERIFY(clips() == made);
+        }
+
+        // It was saved all along.
+        MainWindow window(library());
+        window.show();
+        QCOMPARE(window.projects().all().size(), 1);
+        QCOMPARE(window.projects().usedBy(window.library().reels()[0].id).size(), 1);
+        window.openProject(id);
+        ProjectPage* page = window.project();
+        QVERIFY(std::abs(page->edit().length() - 3.5) < 0.05);
+
+        // It plays from the blue clip into the other one, and stops at the end.
+        Stage* stage = page->stage();
+        const auto blue = [&] {
+            const QColor c = stage->picture().pixelColor(stage->picture().width() / 2, stage->picture().height() / 2);
+            return stage->picture().width() > stage->picture().height() && c.blue() > 150 && c.red() < 80;
+        };
+        QTRY_VERIFY_WITH_TIMEOUT(stage->hasPicture() && blue(), 10000);
+        QElapsedTimer clock;
+        clock.start();
+        stage->togglePlay();
+        QTRY_VERIFY_WITH_TIMEOUT(stage->position() > 1.6, 15000);
+        QTRY_VERIFY_WITH_TIMEOUT(!blue(), 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(!stage->isPlaying(), 15000);
+        QVERIFY(std::abs(stage->position() - 3.5) < 0.05);
+        QVERIFY2(clock.elapsed() > 3000 && clock.elapsed() < 7000, qPrintable(QString::number(clock.elapsed())));
+
+        QSignalSpy ended(page->exporter(), &Exporter::ended);
+        const QString out = folder_.path() + "/my video.mp4";
+        page->exportTo(out);
+        QVERIFY(ended.wait(90000));
+        QCOMPARE(ended.first()[1].toString(), QString());
+        const auto info = storylab::readVideoInfo(out.toStdString());
+        QCOMPARE(info.width, 1080);
+        QCOMPARE(info.height, 1920);
+        QVERIFY(std::abs(double(info.frameTimes.size()) - 105) <= 2);
+
+        // Never over a reel, and the originals are as they were.
+        page->exportTo(reel_);
+        QVERIFY(!page->exporter()->isBusy());
+        QCOMPARE(contents(reel_), original);
+    }
+
+    void tidiesEmptyProjects() {
+        MainWindow window(library());
+        window.show();
+        window.openProject(window.projects().create());
+        QTest::mouseClick(window.project()->findChildren<QPushButton*>().first(), Qt::LeftButton);  // back
+        QVERIFY(window.home()->isVisible());
+        QVERIFY(window.projects().all().isEmpty());
     }
 
     void remembersReels() {

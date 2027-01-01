@@ -58,6 +58,9 @@ public:
     // Returns false if the program stopped listening.
     bool write(const void* buffer, size_t size);
 
+    // Asks the program to stop at once. Call finish() afterwards.
+    void stop();
+
     // Closes our end, waits for the program and returns its exit code.
     int finish();
 

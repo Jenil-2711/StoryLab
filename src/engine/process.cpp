@@ -84,6 +84,10 @@ bool Stream::write(const void* buffer, size_t size) {
     return true;
 }
 
+void Stream::stop() {
+    if (pid_ != 0) kill(pid_, SIGTERM);
+}
+
 int Stream::finish() {
     if (pipe_ >= 0) close(pipe_);
     pipe_ = -1;

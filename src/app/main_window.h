@@ -3,10 +3,12 @@
 #include <QMainWindow>
 
 #include "app/library.h"
+#include "app/project.h"
 #include "app/queue.h"
 
 class EditorPage;
 class HomePage;
+class ProjectPage;
 class QStackedWidget;
 
 class MainWindow : public QMainWindow {
@@ -25,6 +27,9 @@ public:
     Library& library() { return library_; }
     Queue& queue() { return queue_; }
     HomePage* home() { return home_; }
+    Projects& projects() { return projects_; }
+    ProjectPage* project() { return project_; }
+    void openProject(const QString& id);
     EditorPage* editor() { return editor_; }
 
 protected:
@@ -36,10 +41,13 @@ private:
     void goHome();
     void goTo(QWidget* page);
     void removeReel(const QString& id);
+    void removeProject(const QString& id);
 
     Library library_;
     Queue queue_;
+    Projects projects_;
     QStackedWidget* pages_;
     HomePage* home_;
     EditorPage* editor_;
+    ProjectPage* project_;
 };

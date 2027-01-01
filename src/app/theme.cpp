@@ -93,6 +93,44 @@ void draw(QPainter& p, Icon which, const QColor& colour) {
         case Icon::Down:
             p.drawPolyline(QPolygonF({{5, 8.5}, {12, 15.5}, {19, 8.5}}));
             break;
+        case Icon::Undo:
+        case Icon::Redo: {
+            if (which == Icon::Redo) {
+                p.translate(24, 0);
+                p.scale(-1, 1);
+            }
+            p.drawPolyline(QPolygonF({{8, 5}, {4, 9}, {8, 13}}));
+            QPainterPath path(QPointF(4, 9));
+            path.lineTo(14, 9);
+            path.cubicTo(20.5, 9, 20.5, 19, 14, 19);
+            path.lineTo(10, 19);
+            p.drawPath(path);
+            break;
+        }
+        case Icon::Split:
+            p.drawLine(QPointF(12, 3), QPointF(12, 21));
+            p.drawPolyline(QPolygonF({{8, 7}, {4, 7}, {4, 17}, {8, 17}}));
+            p.drawPolyline(QPolygonF({{16, 7}, {20, 7}, {20, 17}, {16, 17}}));
+            break;
+        case Icon::Trash:
+            p.drawLine(QPointF(5, 7), QPointF(19, 7));
+            p.drawPolyline(QPolygonF({{10, 7}, {10, 4.5}, {14, 4.5}, {14, 7}}));
+            p.drawPolyline(QPolygonF({{7, 7}, {8, 20}, {16, 20}, {17, 7}}));
+            break;
+        case Icon::Pen:
+            p.drawPolygon(QPolygonF({{5, 19}, {6, 15}, {16, 5}, {19, 8}, {9, 18}}));
+            break;
+        case Icon::Export:
+            p.drawLine(QPointF(12, 15), QPointF(12, 4));
+            p.drawPolyline(QPolygonF({{7.5, 8.5}, {12, 4}, {16.5, 8.5}}));
+            p.drawPolyline(QPolygonF({{4.5, 15}, {4.5, 20}, {19.5, 20}, {19.5, 15}}));
+            break;
+        case Icon::Scissors:
+            p.drawLine(QPointF(6.5, 4), QPointF(15.5, 16));
+            p.drawLine(QPointF(17.5, 4), QPointF(8.5, 16));
+            p.drawEllipse(QPointF(7, 18.3), 2.5, 2.5);
+            p.drawEllipse(QPointF(17, 18.3), 2.5, 2.5);
+            break;
         case Icon::Home:
             p.drawPolyline(QPolygonF({{4, 11.5}, {12, 4.5}, {20, 11.5}}));
             p.drawPolyline(QPolygonF({{6, 10.5}, {6, 19.5}, {18, 19.5}, {18, 10.5}}));
@@ -141,6 +179,23 @@ QPixmap logo(int size) {
     return pixmap;
 }
 
+QPixmap rounded(const QImage& picture, int size) {
+    QPixmap pixmap(size * 2, size * 2);
+    pixmap.setDevicePixelRatio(2);
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    QPainterPath shape;
+    shape.addRoundedRect(QRectF(0, 0, size, size), 6, 6);
+    p.setClipPath(shape);
+    p.fillRect(QRect(0, 0, size, size), Qt::black);
+    if (!picture.isNull()) {
+        const QSizeF s = QSizeF(picture.size()).scaled(size, size, Qt::KeepAspectRatioByExpanding);
+        p.drawImage(QRectF(QPointF((size - s.width()) / 2, (size - s.height()) / 2), s), picture);
+    }
+    return pixmap;
+}
+
 QString timeText(double seconds) {
     const int tenths = int(std::floor(std::max(0.0, seconds) * 10 + 0.001));
     return QString("%1:%2.%3").arg(tenths / 600).arg(tenths / 10 % 60, 2, 10, QChar('0')).arg(tenths % 10);
@@ -184,6 +239,18 @@ QString styleSheet() {
         #segment { background: transparent; color: %quiet; padding: 5px 14px; border-radius: 6px; }
         #segment:checked { background: #3a3d45; color: %text; }
         #segment:disabled { background: transparent; color: #50535c; }
+        #tab { background: transparent; color: %quiet; font-size: 15px; font-weight: 600; padding: 6px 2px; border-radius: 0; border-bottom: 2px solid transparent; }
+        #tab:hover { color: %text; }
+        #tab:checked { color: %text; border-bottom: 2px solid %accent; }
+        #action { background: transparent; padding: 6px 10px; }
+        #action:hover { background: %raised; }
+        #action:disabled { color: #50535c; }
+        #round { background: %accent; border-radius: 12px; padding: 0; }
+        #round:hover { background: #3d8cff; }
+        #name { background: transparent; border: 1px solid transparent; border-radius: 6px; font-size: 15px; font-weight: 600; padding: 4px 8px; }
+        #name:hover { border-color: %border; }
+        #name:focus { background: #15161a; border-color: %accent; }
+        #line { background: %border; max-height: 1px; min-height: 1px; }
         #segments { background: #15161a; border-radius: 8px; }
         QCheckBox { spacing: 10px; font-size: 14px; }
         QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #4a4d57; background: #15161a; }

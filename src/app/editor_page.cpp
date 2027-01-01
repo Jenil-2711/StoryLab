@@ -10,8 +10,6 @@
 #include <QLabel>
 #include <QListWidget>
 #include <QMenu>
-#include <QPainter>
-#include <QPainterPath>
 #include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
@@ -59,23 +57,6 @@ QLabel* label(const QString& text, const char* name) {
     auto* result = new QLabel(text);
     result->setObjectName(name);
     return result;
-}
-
-QPixmap smallPicture(const QImage& image) {
-    QPixmap pixmap(108, 108);
-    pixmap.setDevicePixelRatio(2);
-    pixmap.fill(Qt::transparent);
-    QPainter p(&pixmap);
-    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    QPainterPath shape;
-    shape.addRoundedRect(QRectF(0, 0, 54, 54), 6, 6);
-    p.setClipPath(shape);
-    p.fillRect(QRect(0, 0, 54, 54), Qt::black);
-    if (!image.isNull()) {
-        const QSizeF size = QSizeF(image.size()).scaled(54, 54, Qt::KeepAspectRatioByExpanding);
-        p.drawImage(QRectF(QPointF((54 - size.width()) / 2, (54 - size.height()) / 2), size), image);
-    }
-    return pixmap;
 }
 
 }  // namespace
@@ -396,7 +377,7 @@ void EditorPage::refreshList() {
     const QSignalBlocker quiet(list_);
     list_->clear();
     for (const Reel& reel : library_->reels()) {
-        auto* item = new QListWidgetItem(QIcon(smallPicture(library_->thumbnail(reel.id))),
+        auto* item = new QListWidgetItem(QIcon(theme::rounded(library_->thumbnail(reel.id), 54)),
                                          reel.name() + "\n" + (reel.isClean() ? "Clean" : "Not cleaned yet"));
         item->setData(Qt::UserRole, reel.id);
         item->setToolTip(reel.name());

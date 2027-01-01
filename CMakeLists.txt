@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(storylab VERSION 0.5.0 LANGUAGES CXX)
+project(storylab VERSION 0.6.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -14,11 +14,13 @@ endif()
 add_library(storylab_engine STATIC
   src/engine/clean.cpp
   src/engine/end_card.cpp
+  src/engine/export.cpp
   src/engine/fill.cpp
   src/engine/frames.cpp
   src/engine/healer.cpp
   src/engine/marks.cpp
   src/engine/process.cpp
+  src/engine/save.cpp
   src/engine/score.cpp
   src/engine/video_info.cpp
   src/engine/watermark.cpp
@@ -38,13 +40,18 @@ find_package(Qt6 QUIET COMPONENTS Widgets Multimedia OPTIONAL_COMPONENTS Test)
 if(Qt6_FOUND)
   add_library(storylab_window STATIC
     src/app/cleaner.cpp src/app/cleaner.h
+    src/app/clip_timeline.cpp src/app/clip_timeline.h
     src/app/editor_page.cpp src/app/editor_page.h
+    src/app/exporter.cpp src/app/exporter.h
     src/app/home_page.cpp src/app/home_page.h
     src/app/library.cpp src/app/library.h
     src/app/main_window.cpp src/app/main_window.h
     src/app/pictures.cpp
     src/app/player.cpp src/app/player.h
+    src/app/project.cpp src/app/project.h
+    src/app/project_page.cpp src/app/project_page.h
     src/app/queue.cpp src/app/queue.h
+    src/app/stage.cpp src/app/stage.h
     src/app/theme.cpp
     src/app/timeline.cpp src/app/timeline.h
   )
@@ -78,7 +85,7 @@ if(BUILD_TESTING)
   foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order removes-watermark brings-back-hidden-picture
           leaves-no-ghost late-swap
           never-overwrites progress-and-cancel marked-by-hand biggest-free-part score many-at-once
-          clear-errors command)
+          export clear-errors command)
     add_test(NAME ${name} COMMAND storylab_tests $<TARGET_FILE:storylab> ${name})
   endforeach()
 
