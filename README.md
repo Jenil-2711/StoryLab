@@ -1,11 +1,11 @@
 <h1 align="center">StoryLab</h1>
 
-<p align="center">Saved a reel to show someone, but the end card and watermark spoil it?<br>One command gives you just the video.</p>
+<p align="center">Saved a reel to show someone, but the end card and watermark spoil it?<br>One button gives you just the video.</p>
 
 <p align="center"><b>For Mac and Linux · Free and open source · Everything stays on your computer</b></p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/version-0.3.2-6f9a63" alt="Version 0.3.2">
+<img src="https://img.shields.io/badge/version-0.4.0-6f9a63" alt="Version 0.4.0">
 <img src="https://img.shields.io/badge/C%2B%2B-17-d9874a" alt="C++17">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c9a94f" alt="MIT license"></a>
 </p>
@@ -22,7 +22,7 @@ On a Mac, with [Homebrew](https://brew.sh):
 
 ```bash
 xcode-select --install
-brew install cmake ffmpeg
+brew install cmake ffmpeg qt
 git clone https://github.com/Jenil-2711/StoryLab.git
 cd StoryLab
 cmake -S . -B build && cmake --build build
@@ -31,10 +31,22 @@ cmake -S . -B build && cmake --build build
 ## Use it
 
 ```bash
+open build/StoryLab.app
+```
+
+1. Drop your reels into the window.
+2. Press **Quick Clean**.
+3. Compare **Before** and **After**, then press **Download**.
+
+Your original is never changed. Space plays and pauses, and the arrow keys move one frame at a time.
+
+### As a command
+
+```bash
 ./build/storylab clean reel.mp4
 ```
 
-The clean copy is saved as `reel_clean.mp4` next to the original. The original is never changed.
+The clean copy is saved as `reel_clean.mp4` next to the original.
 
 | Command | What it does |
 |---|---|
@@ -54,7 +66,7 @@ The clean copy is saved as `reel_clean.mp4` next to the original. The original i
 
 ## What's next
 
-An app window with a one-press **Quick Clean** button. After that a timeline, text, music and effects. The whole plan is in the [roadmap](docs/progress/ROADMAP.md).
+Cleaning several reels in one go. After that cutting and joining on the timeline, text, music and effects. The whole plan is in the [roadmap](docs/progress/ROADMAP.md).
 
 ## Read more
 

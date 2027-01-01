@@ -95,7 +95,12 @@ EditorPage::EditorPage(Library* library, Cleaner* cleaner, QWidget* parent)
     connect(cleaner_, &Cleaner::progress, this, [this](const QString& id, double done) {
         if (id != id_) return;
         progress_->setValue(int(done * 100));
-        say(done < 0.15 ? "Looking for the watermark..." : QString("Cleaning... %1%").arg(int(done * 100)));
+        QString text = done < 0.15 ? "Looking for the watermark..." : QString("Cleaning... %1%").arg(int(done * 100));
+        if (done > 0.25) {
+            const int left = int(cleaning_.elapsed() / 1000.0 * (1 - done) / done) + 1;
+            text += left < 60 ? QString("\nAbout %1 seconds left").arg((left + 4) / 5 * 5) : QString("\nAbout %1 minutes left").arg((left + 59) / 60);
+        }
+        say(text);
     });
     connect(cleaner_, &Cleaner::finished, this,
             [this](const QString& id, const QString& output, double cut, bool removed) {
@@ -141,6 +146,7 @@ QWidget* EditorPage::buildTopBar() {
     title_->setMinimumWidth(50);
     download_ = new QPushButton(theme::icon(Icon::Download), " Download");
     download_->setObjectName("primary");
+    download_->setFocusPolicy(Qt::TabFocus);
     download_->setIconSize({18, 18});
     connect(download_, &QPushButton::clicked, this, &EditorPage::download);
     row->addWidget(home);
@@ -166,6 +172,7 @@ QWidget* EditorPage::buildMedia() {
     list_->setWordWrap(false);
     list_->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     list_->setAccessibleName("Your reels");
+    list_->setFocusPolicy(Qt::TabFocus);
     connect(list_, &QListWidget::currentItemChanged, this, [this](QListWidgetItem* item) {
         if (item && item->data(Qt::UserRole).toString() != id_) open(item->data(Qt::UserRole).toString());
     });
@@ -199,6 +206,7 @@ QWidget* EditorPage::buildPreview() {
         auto* button = new QPushButton(text);
         button->setObjectName("segment");
         button->setCheckable(true);
+        button->setFocusPolicy(Qt::TabFocus);
         button->setToolTip(tip);
         group->addButton(button);
         two->addWidget(button);
@@ -256,15 +264,18 @@ QWidget* EditorPage::buildCleanPanel() {
     watermark_ = new QCheckBox("Remove the watermark");
     for (QCheckBox* box2 : {endCard_, watermark_}) {
         box2->setChecked(true);
+        box2->setFocusPolicy(Qt::TabFocus);
         column->addWidget(box2);
         connect(box2, &QCheckBox::toggled, this, &EditorPage::refreshPanel);
     }
     column->addSpacing(6);
     clean_ = new QPushButton("Quick Clean");
+    clean_->setFocusPolicy(Qt::TabFocus);
     clean_->setObjectName("primary");
     clean_->setMinimumHeight(42);
     connect(clean_, &QPushButton::clicked, this, &EditorPage::quickClean);
     cancel_ = new QPushButton("Cancel");
+    cancel_->setFocusPolicy(Qt::TabFocus);
     connect(cancel_, &QPushButton::clicked, this, [this] {
         cleaner_->cancel();
         cancel_->setEnabled(false);
@@ -295,10 +306,12 @@ QWidget* EditorPage::buildTimeline() {
     row->setContentsMargins(14, 0, 14, 0);
     row->addWidget(label("Timeline", "quiet"), 1);
     row->addWidget(label("Zoom", "quiet"));
+    row->addSpacing(8);
     auto* zoom = new QSlider(Qt::Horizontal);
     zoom->setRange(20, 200);
     zoom->setValue(70);
     zoom->setFixedWidth(110);
+    zoom->setFocusPolicy(Qt::TabFocus);
     zoom->setAccessibleName("Zoom the timeline");
     row->addWidget(zoom);
     column->addLayout(row);
@@ -323,7 +336,7 @@ void EditorPage::open(const QString& id) {
         timeline_->setPictures({});
         say("");
     }
-    player_->open(reel->original, reel->clean, reel->cleanDuration);
+    player_->open(reel->original, reel->clean);
     before_->setEnabled(reel->isClean());
     after_->setEnabled(reel->isClean());
     if (another) {
@@ -339,6 +352,13 @@ void EditorPage::open(const QString& id) {
 }
 
 void EditorPage::leave() { player_->pause(); }
+
+void EditorPage::forget(const QString& id) {
+    if (id != id_) return;
+    player_->close();
+    timeline_->setPictures({});
+    id_.clear();
+}
 
 void EditorPage::refreshList() {
     const QSignalBlocker quiet(list_);
@@ -409,6 +429,7 @@ void EditorPage::quickClean() {
     if (!reel || cleaner_->isBusy()) return;
     player_->pause();
     progress_->setValue(0);
+    cleaning_.start();
     say("Looking for the end card...");
     cleaner_->start(id_, reel->original, library_->placeForClean(id_), endCard_->isChecked(), watermark_->isChecked());
     refreshPanel();

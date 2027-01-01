@@ -13,7 +13,7 @@ class Player : public QWidget {
 public:
     explicit Player(QWidget* parent = nullptr);
 
-    void open(const QString& original, const QString& clean, double cleanLength);
+    void open(const QString& original, const QString& clean);
     void close();
 
     void showClean(bool clean);

@@ -1,11 +1,13 @@
 #include <QApplication>
 #include <QIcon>
+#include <QMessageBox>
 #include <QStandardPaths>
 #include <QStyleFactory>
 #include <QStyleHints>
 
 #include "app/main_window.h"
 #include "app/theme.h"
+#include "engine/process.h"
 
 int main(int argc, char** argv) {
     QApplication app(argc, argv);
@@ -24,5 +26,10 @@ int main(int argc, char** argv) {
 
     MainWindow window(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/reels");
     window.show();
+    try {
+        storylab::run({"ffmpeg", "-version"});
+    } catch (const storylab::Error& problem) {
+        QMessageBox::warning(&window, "StoryLab needs ffmpeg", QString::fromStdString(problem.what()));
+    }
     return QApplication::exec();
 }

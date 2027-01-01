@@ -29,6 +29,8 @@ protected:
 
 private:
     void goHome();
+    void goTo(QWidget* page);
+    void removeReel(const QString& id);
 
     Library library_;
     Cleaner cleaner_;

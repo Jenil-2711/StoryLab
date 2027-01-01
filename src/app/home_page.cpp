@@ -5,7 +5,6 @@
 #include <QLabel>
 #include <QLinearGradient>
 #include <QMenu>
-#include <QMessageBox>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -29,6 +28,7 @@ public:
         setFixedHeight(190);
         setMaximumWidth(720);
         setAccessibleName("Add reels");
+        setFocusPolicy(Qt::TabFocus);
     }
 
 protected:
@@ -67,6 +67,7 @@ public:
         setToolTip(reel.name());
         more_ = new QPushButton(this);
         more_->setObjectName("tool");
+        more_->setFocusPolicy(Qt::TabFocus);
         more_->setIcon(theme::icon(theme::Icon::More, theme::kQuiet));
         more_->setAccessibleName("More for " + reel.name());
         more_->setGeometry(kCardWidth - 38, 152, 30, 30);
@@ -213,10 +214,10 @@ void HomePage::refresh() {
     cards_.clear();
     for (const Reel& reel : library_->reels()) {
         auto* card = new ReelCard(reel, library_->thumbnail(reel.id), grid_);
-        const QString id = reel.id, name = reel.name();
+        const QString id = reel.id;
         // Let the click finish first, because opening a reel changes the page.
         card->opened = [this, id] { QMetaObject::invokeMethod(this, [this, id] { emit openReel(id); }, Qt::QueuedConnection); };
-        connect(card->moreButton(), &QPushButton::clicked, this, [this, id, name, button = card->moreButton()] {
+        connect(card->moreButton(), &QPushButton::clicked, this, [this, id, button = card->moreButton()] {
             QMenu menu(this);
             const QAction* open = menu.addAction("Open");
             const QAction* remove = menu.addAction("Remove from StoryLab");
@@ -224,14 +225,8 @@ void HomePage::refresh() {
             if (chosen == open) {
                 emit openReel(id);
             } else if (chosen == remove) {
-                const auto answer = QMessageBox::question(
-                    this, "Remove reel",
-                    "Remove \"" + name + "\" from StoryLab?\n\nIts clean copy inside StoryLab is deleted. Your original "
-                    "and anything you downloaded stay where they are.",
-                    QMessageBox::Cancel | QMessageBox::Yes, QMessageBox::Cancel);
-                if (answer == QMessageBox::Yes) {
-                    QMetaObject::invokeMethod(this, [this, id] { library_->remove(id); }, Qt::QueuedConnection);
-                }
+                // Let the menu finish first, because this changes the page.
+                QMetaObject::invokeMethod(this, [this, id] { emit removeReel(id); }, Qt::QueuedConnection);
             }
         });
         cards_.append(card);

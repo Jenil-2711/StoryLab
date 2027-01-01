@@ -66,6 +66,7 @@ QString Library::placeForClean(const QString& id) const {
 }
 
 void Library::setClean(const QString& id, const QString& file, double secondsCut, bool watermarkRemoved) {
+    if (!QFile::exists(file)) return;
     for (Reel& reel : reels_) {
         if (reel.id != id) continue;
         if (reel.isClean() && reel.clean != file) QFile::remove(reel.clean);

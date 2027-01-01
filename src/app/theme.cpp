@@ -1,10 +1,12 @@
 #include "app/theme.h"
 
+#include <QFile>
 #include <QGuiApplication>
 #include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QTemporaryDir>
 #include <cmath>
 
 namespace theme {
@@ -141,6 +143,14 @@ QString timeText(double seconds) {
     return QString("%1:%2.%3").arg(tenths / 600).arg(tenths / 10 % 60, 2, 10, QChar('0')).arg(tenths % 10);
 }
 
+// Style sheets can only show pictures from a file, so the tick is drawn into one.
+static QString tickFile() {
+    static QTemporaryDir folder;
+    const QString file = folder.filePath("tick.png");
+    if (!QFile::exists(file)) icon(Icon::Check, Qt::white).pixmap(96, 96).save(file);
+    return file;
+}
+
 QString styleSheet() {
     return QString(R"(
         QWidget { color: %text; font-size: 13px; }
@@ -174,7 +184,7 @@ QString styleSheet() {
         #segments { background: #15161a; border-radius: 8px; }
         QCheckBox { spacing: 10px; font-size: 14px; }
         QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #4a4d57; background: #15161a; }
-        QCheckBox::indicator:checked { background: %accent; border-color: %accent; image: url(:/check.png); }
+        QCheckBox::indicator:checked { background: %accent; border-color: %accent; image: url("%tick"); }
         QCheckBox:disabled { color: #5d606a; }
         QProgressBar { background: #15161a; border: none; border-radius: 4px; height: 8px; max-height: 8px; }
         QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7b5cff, stop:1 #22b8f0); border-radius: 4px; }
@@ -189,6 +199,8 @@ QString styleSheet() {
         QScrollBar:vertical { background: transparent; width: 9px; }
         QScrollBar::handle:vertical { background: #3a3d45; border-radius: 4px; min-height: 30px; }
         QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page { background: none; height: 0; }
+        QMenuBar { background: %window; color: %text; }
+        QMenuBar::item:selected { background: %raised; }
         QMenu { background: %raised; border: 1px solid #3a3d45; padding: 5px; }
         QMenu::item { padding: 6px 18px; border-radius: 5px; }
         QMenu::item:selected { background: %accent; }
@@ -202,7 +214,7 @@ QString styleSheet() {
         .replace("%quiet", kQuiet.name())
         .replace("%accent", kAccent.name())
         .replace("%good", kGood.name())
-        .replace(" image: url(:/check.png);", "");
+        .replace("%tick", tickFile());
 }
 
 }  // namespace theme

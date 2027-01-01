@@ -35,7 +35,7 @@ Player::Player(QWidget* parent) : QWidget(parent) {
     }
 }
 
-void Player::open(const QString& original, const QString& clean, double) {
+void Player::open(const QString& original, const QString& clean) {
     const QString files[2] = {original, clean};
     for (int i = 0; i < 2; ++i) {
         Version& version = versions_[i];
@@ -52,7 +52,7 @@ void Player::open(const QString& original, const QString& clean, double) {
     update();
 }
 
-void Player::close() { open({}, {}, 0); }
+void Player::close() { open({}, {}); }
 
 void Player::showClean(bool clean) {
     const int next = clean && !versions_[1].player->source().isEmpty() ? 1 : 0;

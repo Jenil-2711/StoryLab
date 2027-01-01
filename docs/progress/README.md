@@ -15,3 +15,4 @@ Newest entry last. What comes next is in [ROADMAP.md](ROADMAP.md).
 | 5 | [The ghost on a bright screen](05-the-ghost-on-a-bright-screen.md) | Bug fix |
 | 6 | [Real pixels from other frames](06-real-pixels-from-other-frames.md) | Improvement |
 | 7 | [Measuring instead of guessing](07-measuring-instead-of-guessing.md) | Improvement |
+| 8 | [The app window](08-the-app-window.md) | Feature |

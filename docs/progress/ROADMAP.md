@@ -7,9 +7,10 @@ Planned work, in order. This is a plan, not a promise.
 - [x] Cut the end card automatically
 - [x] Remove the watermark automatically
 - [x] Automatic tests on GitHub
+- [x] An app window: drop in a reel, press Quick Clean, download the result
 
 ## Next
-- [ ] An app window: drop in a reel, press Quick Clean, download the result
+- [ ] Mark the watermark by hand, for when Quick Clean misses it
 - [ ] A small credit line with the creator's handle
 - [ ] Clean several reels in one go
 

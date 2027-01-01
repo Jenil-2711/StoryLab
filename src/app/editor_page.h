@@ -1,8 +1,7 @@
 #pragma once
 
+#include <QElapsedTimer>
 #include <QWidget>
-#include <atomic>
-#include <memory>
 
 class Cleaner;
 class Library;
@@ -24,6 +23,7 @@ public:
     void open(const QString& id);
     QString current() const { return id_; }
     void leave();
+    void forget(const QString& id);  // lets go of a reel that is about to be removed
 
     void quickClean();
     void download();
@@ -66,4 +66,5 @@ private:
     QLabel* message_;
     Timeline* timeline_;
     int pictureRequest_ = 0;
+    QElapsedTimer cleaning_;
 };

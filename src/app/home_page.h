@@ -16,6 +16,7 @@ public:
 signals:
     void chooseReels();
     void openReel(const QString& id);
+    void removeReel(const QString& id);
 
 protected:
     void resizeEvent(QResizeEvent*) override;

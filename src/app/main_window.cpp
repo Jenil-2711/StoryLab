@@ -28,12 +28,14 @@ MainWindow::MainWindow(const QString& libraryFolder) : library_(libraryFolder) {
     pages_->addWidget(home_);
     pages_->addWidget(editor_);
     setCentralWidget(pages_);
+    goTo(home_);
 
     connect(home_, &HomePage::chooseReels, this, &MainWindow::chooseReels);
     connect(home_, &HomePage::openReel, this, [this](const QString& id) {
         editor_->open(id);
-        pages_->setCurrentWidget(editor_);
+        goTo(editor_);
     });
+    connect(home_, &HomePage::removeReel, this, &MainWindow::removeReel);
     connect(editor_, &EditorPage::chooseReels, this, &MainWindow::chooseReels);
     connect(editor_, &EditorPage::back, this, &MainWindow::goHome);
 
@@ -48,7 +50,31 @@ MainWindow::MainWindow(const QString& libraryFolder) : library_(libraryFolder) {
 
 void MainWindow::goHome() {
     editor_->leave();
-    pages_->setCurrentWidget(home_);
+    goTo(home_);
+}
+
+void MainWindow::goTo(QWidget* page) {
+    pages_->setCurrentWidget(page);
+    // Nothing is outlined until someone uses the keyboard.
+    page->setFocus();
+}
+
+void MainWindow::removeReel(const QString& id) {
+    const Reel* reel = library_.find(id);
+    if (!reel) return;
+    if (cleaner_.isBusy() && cleaner_.current() == id) {
+        QMessageBox::information(this, "Still cleaning", "This reel is being cleaned. Wait until it is done, or cancel it first.");
+        return;
+    }
+    const auto answer = QMessageBox::question(
+        this, "Remove reel",
+        "Remove \"" + reel->name() + "\" from StoryLab?\n\nIts clean copy inside StoryLab is deleted. Your original and "
+        "anything you downloaded stay where they are.",
+        QMessageBox::Cancel | QMessageBox::Yes, QMessageBox::Cancel);
+    if (answer == QMessageBox::Yes) {
+        editor_->forget(id);
+        library_.remove(id);
+    }
 }
 
 void MainWindow::chooseReels() {
@@ -71,7 +97,7 @@ void MainWindow::addReels(const QStringList& files) {
     QApplication::restoreOverrideCursor();
     if (!first.isEmpty()) {
         editor_->open(first);
-        pages_->setCurrentWidget(editor_);
+        goTo(editor_);
     }
     if (!problems.isEmpty()) QMessageBox::warning(this, "Some files could not be added", problems.join("\n\n"));
 }
