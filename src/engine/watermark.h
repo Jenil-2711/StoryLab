@@ -45,7 +45,7 @@ struct Watermark {
 };
 
 // Looks for Instagram's logo and handle. Returns nothing if they are not there.
-std::optional<Watermark> findWatermark(const FrameSource& source);
+std::optional<Watermark> findWatermark(const FrameSource& source, const Progress& progress = nullptr);
 
 // Takes the watermark off one yuv420p frame. Call it for every frame in order,
 // with the same "before", which it uses to remember an earlier picture. Returns

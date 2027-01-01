@@ -3,12 +3,16 @@
 #include <filesystem>
 #include <optional>
 
+#include "engine/process.h"
+
 namespace storylab {
 
 struct CleanOptions {
     std::optional<std::filesystem::path> output;  // empty: "<name>_clean" beside the original
     std::optional<double> secondsToCut;           // empty: find the end card automatically
+    bool keepEndCard = false;
     bool keepWatermark = false;
+    Progress progress;                            // empty: nobody is listening
 };
 
 struct CleanResult {
@@ -20,7 +24,8 @@ struct CleanResult {
 };
 
 // Saves a copy of the reel without its end card and watermark. The original file is never
-// changed, and an existing file is never replaced.
+// changed, and an existing file is never replaced. Throws Error if something
+// goes wrong, and Cancelled if "progress" stopped it.
 CleanResult cleanReel(const std::filesystem::path& input, const CleanOptions& options);
 
 }  // namespace storylab

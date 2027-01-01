@@ -2,6 +2,14 @@
 
 All notable changes are listed here, newest first. The longer story of each change, including bugs and what was learned, is in [`docs/progress/`](docs/progress/).
 
+## [0.4.0] - 2027-01-01
+
+### Added
+- The app window. Drop in your reels, press Quick Clean, compare before and after, and download the result.
+- A preview with play, pause and single frames, and a timeline you can drag.
+- Progress with the time left, and a Cancel button that leaves nothing behind.
+- StoryLab remembers the reels you added. Your originals stay where they are.
+
 ## [0.3.2] - 2026-12-30
 
 ### Fixed

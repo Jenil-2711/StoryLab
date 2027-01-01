@@ -292,6 +292,33 @@ void testNeverOverwrites(const fs::path& folder) {
     }
 }
 
+void testProgressAndCancel(const fs::path& folder) {
+    makeMarkedClips(folder, "color=black:s=540x960:r=30:d=5", "28");
+    double last = -1;
+    bool forwards = true;
+    CleanOptions options;
+    options.progress = [&](double done) {
+        forwards = forwards && done >= last && done <= 1;
+        last = done;
+        return true;
+    };
+    check(cleanReel(folder / "marked.mp4", options).cleaned, "cleaned while reporting progress");
+    check(forwards && last > 0.99, "progress goes from start to end");
+
+    const auto files = [&] { return std::distance(fs::directory_iterator(folder), fs::directory_iterator()); };
+    const auto before = files();
+    for (const double stopAt : {0.05, 0.6}) {
+        options.progress = [&](double done) { return done < stopAt; };
+        bool stopped = false;
+        try {
+            cleanReel(folder / "marked.mp4", options);
+        } catch (const Cancelled&) {
+            stopped = true;
+        }
+        check(stopped && files() == before, "stopping leaves no files behind");
+    }
+}
+
 void testClearErrors(const fs::path& folder) {
     checkFails([&] { readVideoInfo(folder / "missing.mp4"); }, "a missing file");
     checkFails([&] { readVideoInfo(folder); }, "a folder");
@@ -338,6 +365,7 @@ int main(int argc, char** argv) {
         {"leaves-no-ghost", testLeavesNoGhost},
         {"late-swap", testLateSwap},
         {"never-overwrites", testNeverOverwrites},
+        {"progress-and-cancel", testProgressAndCancel},
         {"clear-errors", testClearErrors},
         {"command", [&](const fs::path& folder) { testCommand(folder, storylab); }},
     };
