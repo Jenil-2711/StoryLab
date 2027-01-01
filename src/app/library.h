@@ -5,6 +5,9 @@
 #include <QObject>
 #include <QString>
 #include <QVector>
+#include <vector>
+
+#include "engine/clean.h"
 
 // A reel that was added to StoryLab. The original stays where it is.
 struct Reel {
@@ -16,9 +19,18 @@ struct Reel {
     double cleanDuration = 0;
     double secondsCut = 0;
     bool watermarkRemoved = false;
+    std::vector<storylab::Mark> marks;  // drawn by hand; empty: find the watermark automatically
 
     QString name() const;
     bool isClean() const { return !clean.isEmpty(); }
+};
+
+// What to do with every reel. Remembered between visits.
+struct Choices {
+    bool cutEndCard = true;
+    bool removeWatermark = true;
+    storylab::Method method = storylab::Method::Rebuild;
+    QString downloadFolder;
 };
 
 // Remembers the reels between visits. It keeps the clean copies and small
@@ -40,7 +52,18 @@ public:
     QString placeForClean(const QString& id) const;
     void setClean(const QString& id, const QString& file, double secondsCut, bool watermarkRemoved);
 
+    void setMarks(const QString& id, const std::vector<storylab::Mark>& marks);
+
     QImage thumbnail(const QString& id) const;
+
+    // Copies a clean reel to a file, and never over an original. Returns a
+    // problem in plain words, or nothing.
+    QString saveClean(const QString& id, const QString& file) const;
+    // A name in a folder that is still free, such as "reel_clean_2.mp4".
+    QString freeName(const QString& id, const QString& folder) const;
+
+    const Choices& choices() const { return choices_; }
+    void setChoices(const Choices& choices);
 
 signals:
     void changed();
@@ -52,4 +75,5 @@ private:
 
     QString folder_;
     QVector<Reel> reels_;  // newest first
+    Choices choices_;
 };

@@ -7,8 +7,11 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSaveFile>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QUuid>
 #include <algorithm>
+#include <cmath>
 
 #include "app/pictures.h"
 #include "engine/video_info.h"
@@ -18,6 +21,14 @@ QString Reel::name() const { return QFileInfo(original).completeBaseName(); }
 Library::Library(const QString& folder, QObject* parent) : QObject(parent), folder_(folder) {
     QDir().mkpath(folder_);
     load();
+    const QSettings saved(folder_ + "/choices.ini", QSettings::IniFormat);
+    choices_.cutEndCard = saved.value("cutEndCard", true).toBool();
+    choices_.removeWatermark = saved.value("removeWatermark", true).toBool();
+    choices_.method = storylab::Method(std::clamp(saved.value("method", 0).toInt(), 0, 2));
+    choices_.downloadFolder = saved.value("downloadFolder").toString();
+    if (choices_.downloadFolder.isEmpty() || !QDir(choices_.downloadFolder).exists()) {
+        choices_.downloadFolder = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+    }
 }
 
 const Reel* Library::find(const QString& id) const {
@@ -81,6 +92,56 @@ void Library::setClean(const QString& id, const QString& file, double secondsCut
     emit changed();
 }
 
+void Library::setMarks(const QString& id, const std::vector<storylab::Mark>& marks) {
+    for (Reel& reel : reels_) {
+        if (reel.id == id) reel.marks = marks;
+    }
+    save();
+}
+
+void Library::setChoices(const Choices& choices) {
+    choices_ = choices;
+    QSettings saved(folder_ + "/choices.ini", QSettings::IniFormat);
+    saved.setValue("cutEndCard", choices.cutEndCard);
+    saved.setValue("removeWatermark", choices.removeWatermark);
+    saved.setValue("method", int(choices.method));
+    saved.setValue("downloadFolder", choices.downloadFolder);
+}
+
+QString Library::freeName(const QString& id, const QString& folder) const {
+    const Reel* const reel = find(id);
+    if (!reel) return {};
+    const QString base = folder + "/" + reel->name() + "_clean", ending = "." + QFileInfo(reel->clean).suffix();
+    QString file = base + ending;
+    for (int n = 2; QFile::exists(file); ++n) file = base + "_" + QString::number(n) + ending;
+    return file;
+}
+
+QString Library::saveClean(const QString& id, const QString& file) const {
+    const Reel* const reel = find(id);
+    if (!reel || !reel->isClean()) return "There is no clean reel to save yet.";
+    const QFileInfo target(file);
+    for (const Reel& other : reels_) {
+        if (target.exists() && (target == QFileInfo(other.original) || target == QFileInfo(other.clean))) {
+            return "That is an original. Please choose another name, so it stays safe.";
+        }
+    }
+    // The person already agreed in the dialog if this replaces a file. Copy
+    // beside it first, so the old one is only replaced by a complete new one.
+    const QString part = target.absolutePath() + "/." + target.fileName() + ".part";
+    QFile::remove(part);
+    if (!QFile::copy(reel->clean, part)) return "Could not save there. Is there enough space, and may StoryLab write there?";
+    if (target.exists() && !QFile::remove(file)) {
+        QFile::remove(part);
+        return "Could not replace that file.";
+    }
+    if (!QFile::rename(part, file)) {
+        QFile::remove(part);
+        return "Could not save there.";
+    }
+    return {};
+}
+
 QImage Library::thumbnail(const QString& id) const { return QImage(folderOf(id) + "/picture.jpg"); }
 
 void Library::load() {
@@ -100,6 +161,17 @@ void Library::load() {
         reel.cleanDuration = entry["cleanDuration"].toDouble();
         reel.secondsCut = entry["secondsCut"].toDouble();
         reel.watermarkRemoved = entry["watermarkRemoved"].toBool();
+        for (const QJsonValue& one : entry["marks"].toArray()) {
+            const QJsonObject box = one.toObject();
+            storylab::Mark mark;
+            mark.x = box["x"].toDouble();
+            mark.y = box["y"].toDouble();
+            mark.width = box["width"].toDouble();
+            mark.height = box["height"].toDouble();
+            mark.from = box["from"].toDouble();
+            if (box.contains("to")) mark.to = box["to"].toDouble();
+            reel.marks.push_back(mark);
+        }
         reels_.append(reel);
     }
 }
@@ -107,6 +179,12 @@ void Library::load() {
 void Library::save() const {
     QJsonArray list;
     for (const Reel& reel : reels_) {
+        QJsonArray marks;
+        for (const storylab::Mark& mark : reel.marks) {
+            QJsonObject box{{"x", mark.x}, {"y", mark.y}, {"width", mark.width}, {"height", mark.height}, {"from", mark.from}};
+            if (std::isfinite(mark.to)) box["to"] = mark.to;  // JSON has no "forever"
+            marks.append(box);
+        }
         list.append(QJsonObject{{"id", reel.id},
                                 {"original", reel.original},
                                 {"clean", reel.clean},
@@ -114,7 +192,8 @@ void Library::save() const {
                                 {"duration", reel.duration},
                                 {"cleanDuration", reel.cleanDuration},
                                 {"secondsCut", reel.secondsCut},
-                                {"watermarkRemoved", reel.watermarkRemoved}});
+                                {"watermarkRemoved", reel.watermarkRemoved},
+                                {"marks", marks}});
     }
     QSaveFile file(folder_ + "/reels.json");
     if (!file.open(QIODevice::WriteOnly)) return;

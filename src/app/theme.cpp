@@ -90,6 +90,9 @@ void draw(QPainter& p, Icon which, const QColor& colour) {
         case Icon::Check:
             p.drawPolyline(QPolygonF({{5, 12.5}, {10, 17.5}, {19, 7}}));
             break;
+        case Icon::Down:
+            p.drawPolyline(QPolygonF({{5, 8.5}, {12, 15.5}, {19, 8.5}}));
+            break;
         case Icon::Home:
             p.drawPolyline(QPolygonF({{4, 11.5}, {12, 4.5}, {20, 11.5}}));
             p.drawPolyline(QPolygonF({{6, 10.5}, {6, 19.5}, {18, 19.5}, {18, 10.5}}));
@@ -143,11 +146,11 @@ QString timeText(double seconds) {
     return QString("%1:%2.%3").arg(tenths / 600).arg(tenths / 10 % 60, 2, 10, QChar('0')).arg(tenths % 10);
 }
 
-// Style sheets can only show pictures from a file, so the tick is drawn into one.
-static QString tickFile() {
+// Style sheets can only show pictures from a file, so icons are drawn into one.
+static QString iconFile(Icon which, const QString& name) {
     static QTemporaryDir folder;
-    const QString file = folder.filePath("tick.png");
-    if (!QFile::exists(file)) icon(Icon::Check, Qt::white).pixmap(96, 96).save(file);
+    const QString file = folder.filePath(name);
+    if (!QFile::exists(file)) icon(which, Qt::white).pixmap(96, 96).save(file);
     return file;
 }
 
@@ -186,6 +189,14 @@ QString styleSheet() {
         QCheckBox::indicator { width: 18px; height: 18px; border-radius: 5px; border: 1px solid #4a4d57; background: #15161a; }
         QCheckBox::indicator:checked { background: %accent; border-color: %accent; image: url("%tick"); }
         QCheckBox:disabled { color: #5d606a; }
+        #row { text-align: left; padding: 6px 10px; }
+        #banner { background: %panel; border: 1px solid %border; border-radius: 8px; }
+        QComboBox { background: %raised; border: none; border-radius: 7px; padding: 8px 12px; }
+        QComboBox:disabled { color: #5d606a; background: #222429; }
+        QComboBox:focus { border: 1px solid %accent; }
+        QComboBox::drop-down { border: none; width: 24px; }
+        QComboBox::down-arrow { image: url("%down"); width: 12px; height: 12px; }
+        QComboBox QAbstractItemView { background: %raised; border: 1px solid #3a3d45; selection-background-color: %accent; outline: none; }
         QProgressBar { background: #15161a; border: none; border-radius: 4px; height: 8px; max-height: 8px; }
         QProgressBar::chunk { background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #7b5cff, stop:1 #22b8f0); border-radius: 4px; }
         QSlider::groove:horizontal { height: 3px; background: #3a3d45; border-radius: 1px; }
@@ -214,7 +225,8 @@ QString styleSheet() {
         .replace("%quiet", kQuiet.name())
         .replace("%accent", kAccent.name())
         .replace("%good", kGood.name())
-        .replace("%tick", tickFile());
+        .replace("%tick", iconFile(Icon::Check, "tick.png"))
+        .replace("%down", iconFile(Icon::Down, "down.png"));
 }
 
 }  // namespace theme

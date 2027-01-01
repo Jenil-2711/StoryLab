@@ -4,19 +4,10 @@
 #include <optional>
 #include <vector>
 
+#include "engine/fill.h"
 #include "engine/frames.h"
 
 namespace storylab {
-
-struct Box {
-    int x = 0, y = 0, width = 0, height = 0;
-};
-
-// Which pixels inside a box are marked: 1 for yes, 0 for no.
-struct Mask {
-    Box box;
-    std::vector<uint8_t> pixels;
-};
 
 // One part of the watermark, such as the logo or the handle. For each pixel it
 // says how solid the white is and how much the soft shadow darkens the picture,
@@ -52,5 +43,12 @@ std::optional<Watermark> findWatermark(const FrameSource& source, const Progress
 // which pixels had to be guessed.
 std::vector<Mask> removeWatermark(const Watermark& watermark, size_t frame, uint8_t* picture, int width, int height,
                                   std::vector<uint8_t>& before);
+
+// True from the moment that frames no longer need "before". From then on they
+// can be done in any order, and at the same time.
+bool eachFrameAlone(const Watermark& watermark, size_t frame);
+
+// The rectangles that hold the watermark in one frame.
+std::vector<Box> watermarkAreas(const Watermark& watermark, size_t frame, int width, int height);
 
 }  // namespace storylab

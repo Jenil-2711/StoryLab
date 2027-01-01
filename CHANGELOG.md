@@ -2,6 +2,20 @@
 
 All notable changes are listed here, newest first. The longer story of each change, including bugs and what was learned, is in [`docs/progress/`](docs/progress/).
 
+## [0.5.0] - 2027-01-02
+
+### Added
+- Clean many reels at once: add several files or a whole folder and press Clean all. If one fails, the rest still go on, and a summary says how it went.
+- Download all, which saves every clean reel in one folder and never replaces a file.
+- Mark the watermark by hand: draw a box on the video, and say when it is used if it jumps.
+- Blur and crop, as other ways to deal with a watermark.
+- StoryLab remembers your choices and where you saved last.
+- `storylab score` measures how well each reel was cleaned.
+
+### Changed
+- Cleaning is at least a third faster on the reels we tried, with exactly the same picture.
+- The command takes several videos and folders, shows progress, and stops neatly with Control-C.
+
 ## [0.4.0] - 2027-01-01
 
 ### Added

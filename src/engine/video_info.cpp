@@ -1,5 +1,7 @@
 #include "engine/video_info.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <map>
 #include <sstream>
@@ -76,6 +78,29 @@ VideoInfo readVideoInfo(const fs::path& file) {
     }
     if (info.frameTimes.empty() || info.width <= 0 || info.height <= 0) throw notAVideo;
     return info;
+}
+
+bool isVideoName(const fs::path& file) {
+    std::string ending = file.extension().string();
+    std::transform(ending.begin(), ending.end(), ending.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    return ending == ".mp4" || ending == ".mov" || ending == ".m4v" || ending == ".mkv" || ending == ".webm";
+}
+
+std::vector<fs::path> videosIn(const fs::path& folder) {
+    std::vector<fs::path> videos;
+    std::error_code failed;
+    for (const fs::directory_entry& entry : fs::directory_iterator(folder, failed)) {
+        const std::string name = entry.path().stem().string();
+        std::error_code ignored;
+        if (!entry.is_regular_file(ignored) || !isVideoName(entry.path()) || name.empty() || name[0] == '.') continue;
+        // "reel_clean" and "reel_clean_2" are our own work.
+        const size_t ours = name.rfind("_clean");
+        if (ours != std::string::npos && name.find_first_not_of("_0123456789", ours + 6) == std::string::npos) continue;
+        videos.push_back(entry.path());
+    }
+    if (failed) throw Error("Could not open this folder: " + folder.string());
+    std::sort(videos.begin(), videos.end());
+    return videos;
 }
 
 }  // namespace storylab

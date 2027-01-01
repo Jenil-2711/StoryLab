@@ -5,6 +5,8 @@
 #include <atomic>
 #include <thread>
 
+#include "engine/clean.h"
+
 // Cleans one reel at a time in the background, so the window never freezes.
 class Cleaner : public QObject {
     Q_OBJECT
@@ -15,7 +17,7 @@ public:
     bool isBusy() const { return !current_.isEmpty(); }
     QString current() const { return current_; }  // id of the reel being cleaned
 
-    void start(const QString& id, const QString& input, const QString& output, bool cutEndCard, bool removeWatermark);
+    void start(const QString& id, const QString& input, const QString& output, storylab::CleanOptions options);
     void cancel() { stop_ = true; }
 
 signals:

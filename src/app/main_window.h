@@ -2,8 +2,8 @@
 
 #include <QMainWindow>
 
-#include "app/cleaner.h"
 #include "app/library.h"
+#include "app/queue.h"
 
 class EditorPage;
 class HomePage;
@@ -14,12 +14,17 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(const QString& libraryFolder);
 
-    // Adds videos and opens the first one. Says so if some could not be read.
+    // Adds videos, and all videos in folders. Opens it if there is only one. Says so if some could not be read.
     void addReels(const QStringList& files);
     void chooseReels();
+    void chooseFolder();
+    void chooseDownloadFolder();
+    // Saves every clean reel in a folder, without replacing anything there.
+    void downloadAll(const QString& folder);
 
     Library& library() { return library_; }
-    Cleaner& cleaner() { return cleaner_; }
+    Queue& queue() { return queue_; }
+    HomePage* home() { return home_; }
     EditorPage* editor() { return editor_; }
 
 protected:
@@ -33,7 +38,7 @@ private:
     void removeReel(const QString& id);
 
     Library library_;
-    Cleaner cleaner_;
+    Queue queue_;
     QStackedWidget* pages_;
     HomePage* home_;
     EditorPage* editor_;

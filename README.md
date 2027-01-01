@@ -5,7 +5,7 @@
 <p align="center"><b>For Mac and Linux · Free and open source · Everything stays on your computer</b></p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/version-0.4.0-6f9a63" alt="Version 0.4.0">
+<img src="https://img.shields.io/badge/version-0.5.0-6f9a63" alt="Version 0.5.0">
 <img src="https://img.shields.io/badge/C%2B%2B-17-d9874a" alt="C++17">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c9a94f" alt="MIT license"></a>
 </p>
@@ -34,9 +34,13 @@ cmake -S . -B build && cmake --build build
 open build/StoryLab.app
 ```
 
-1. Drop your reels into the window.
+1. Drop a reel into the window.
 2. Press **Quick Clean**.
 3. Compare **Before** and **After**, then press **Download**.
+
+**Many reels?** Drop them all in, or a whole folder. Press **Clean all**, then **Download all**.
+
+**Did it miss a watermark?** Press **Mark it by hand** and draw a box around it. You can also blur it or crop it away.
 
 Your original is never changed. Space plays and pauses, and the arrow keys move one frame at a time.
 
@@ -46,14 +50,17 @@ Your original is never changed. Space plays and pauses, and the arrow keys move 
 ./build/storylab clean reel.mp4
 ```
 
-The clean copy is saved as `reel_clean.mp4` next to the original.
+The clean copy is saved as `reel_clean.mp4` next to the original. `storylab --help` shows everything.
 
 | Command | What it does |
 |---|---|
 | `storylab clean reel.mp4` | Cut the end card and remove the watermark |
+| `storylab clean "my reels"` | Clean every video in a folder |
+| `storylab clean reel.mp4 --method blur` | Blur the watermark, or `crop` it away |
 | `storylab clean reel.mp4 --keep-watermark` | Only cut the end card, which is faster and keeps full quality |
 | `storylab clean reel.mp4 --end 3.9` | Cut a chosen number of seconds instead |
 | `storylab clean reel.mp4 -o new.mp4` | Choose the name of the new file |
+| `storylab score reel.mp4` | Measure how well it is cleaned |
 | `storylab info reel.mp4` | Show length, size, frame rate and sound |
 
 ## How it works
@@ -66,7 +73,7 @@ The clean copy is saved as `reel_clean.mp4` next to the original.
 
 ## What's next
 
-Cleaning several reels in one go. After that cutting and joining on the timeline, text, music and effects. The whole plan is in the [roadmap](docs/progress/ROADMAP.md).
+Cutting and joining clips on the timeline. After that text, music and effects. The whole plan is in the [roadmap](docs/progress/ROADMAP.md).
 
 ## Read more
 

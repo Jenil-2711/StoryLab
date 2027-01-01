@@ -16,7 +16,9 @@
 #include "engine/clean.h"
 #include "engine/end_card.h"
 #include "engine/frames.h"
+#include "engine/marks.h"
 #include "engine/process.h"
+#include "engine/score.h"
 #include "engine/video_info.h"
 #include "engine/watermark.h"
 
@@ -319,6 +321,112 @@ void testProgressAndCancel(const fs::path& folder) {
     }
 }
 
+// A picture that moves around, with or without a white sign that stands still.
+void makeSignClip(const fs::path& file, bool sign) {
+    std::string filter = "trim=end_frame=1,loop=89:1,setpts=N/30/TB,crop=360:640:x='60+50*sin(2*t)':y='80+60*cos(3*t)'";
+    if (sign) {
+        filter += ",drawbox=x=230:y=100:w=60:h=40:t=6:color=white:enable='lt(t,1.5)',drawbox=x=250:y=114:w=20:h=12:t=fill:color=white:enable='lt(t,1.5)'";
+    }
+    const auto made = run({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "mandelbrot=s=520x800:r=30", "-f", "lavfi", "-i",
+                           "sine=duration=3", "-vf", filter, "-c:v", "libx264", "-crf", "12", "-bf", "0", "-pix_fmt", "yuv420p",
+                           "-c:a", "aac", "-shortest", ffmpegPath(file)});
+    if (made.exitCode != 0) throw std::runtime_error("ffmpeg could not draw the clip " + file.string());
+}
+
+// The average difference between two videos in one part of the picture, between two moments.
+double difference(const fs::path& one, const fs::path& two, const std::string& part, const std::string& from, const std::string& length) {
+    const auto read = [&](const fs::path& file) {
+        return run({"ffmpeg", "-v", "error", "-i", ffmpegPath(file), "-ss", from, "-t", length, "-vf", "crop=" + part,
+                    "-pix_fmt", "gray", "-f", "rawvideo", "-"}).output;
+    };
+    const std::string a = read(one), b = read(two);
+    if (a.empty() || a.size() != b.size()) return 1e9;
+    double total = 0;
+    for (size_t i = 0; i < a.size(); ++i) total += std::abs(int(uint8_t(a[i])) - int(uint8_t(b[i])));
+    return total / double(a.size());
+}
+
+void testMarkedByHand(const fs::path& folder) {
+    makeSignClip(folder / "true.mp4", false);
+    makeSignClip(folder / "sign.mp4", true);
+    const std::string sign = "60:40:230:100", elsewhere = "360:300:0:300";
+    CleanOptions options;
+    options.marks = {{0.58, 0.12, 0.3, 0.14, 0, 1.5}};  // drawn loosely around it
+    const auto clean = [&](const std::string& name) {
+        options.output = folder / name;
+        check(cleanReel(folder / "sign.mp4", options).watermarkRemoved, name + ": cleaned");
+        return folder / name;
+    };
+
+    const double before = difference(folder / "true.mp4", folder / "sign.mp4", sign, "0.2", "1.2");
+    const double after = difference(folder / "true.mp4", clean("rebuilt.mp4"), sign, "0.2", "1.2");
+    check(before > 20 && after < 0.2 * before, "the picture is back: " + std::to_string(before) + " to " + std::to_string(after));
+    check(difference(folder / "sign.mp4", folder / "rebuilt.mp4", elsewhere, "0", "3") < 2, "the rest is left alone");
+    check(difference(folder / "sign.mp4", folder / "rebuilt.mp4", sign, "1.6", "1.2") < 2, "nothing changes after the mark ends");
+
+    options.method = Method::Blur;
+    const fs::path blurred = clean("blurred.mp4");
+    check(difference(folder / "sign.mp4", blurred, sign, "0.2", "1.2") > 10, "blur changes the mark");
+    check(difference(folder / "sign.mp4", blurred, elsewhere, "0", "3") < 2, "blur leaves the rest alone");
+
+    options.method = Method::Crop;
+    const VideoInfo cropped = readVideoInfo(clean("cropped.mp4"));
+    check(cropped.width == 360 && cropped.height > 400 && cropped.height < 490, "crop keeps the biggest part without the mark");
+    check(cropped.hasSound && frameCount(folder / "cropped.mp4") == 90, "crop keeps the sound and every frame");
+
+    options.output.reset();
+    options.marks = {{0.2, 0.2, 0.6, 0.6}};
+    checkFails([&] { cleanReel(folder / "sign.mp4", options); }, "cropping away the middle");
+    options.method = Method::Rebuild;
+    for (const Mark& wrong : {Mark{1.2, 0, 0.1, 0.1}, Mark{0, 0, 0, 0.1}, Mark{0, 0, 1, 1}, Mark{0, 0, 0.1, 0.1, 50, 60}}) {
+        options.marks = {wrong};
+        checkFails([&] { cleanReel(folder / "sign.mp4", options); }, "a mark that makes no sense");
+    }
+}
+
+void testBiggestFreePart() {
+    const Box all = biggestFreePart({}, 100, 200);
+    check(all.width == 100 && all.height == 200, "no marks: everything is kept");
+    const Box below = biggestFreePart({{60, 10, 40, 30}}, 100, 200);
+    check(below.x == 0 && below.y == 40 && below.width == 100 && below.height == 160, "a mark at the top");
+    const Box between = biggestFreePart({{60, 10, 40, 30}, {0, 170, 50, 20}}, 100, 200);
+    check(between.y == 40 && between.height == 130 && between.width == 100, "between two marks");
+}
+
+void testScore(const fs::path& folder) {
+    makeSignClip(folder / "one.mp4", false);
+    makeSignClip(folder / "two.mp4", true);
+    const Score same = scoreReel(folder / "one.mp4", folder / "one.mp4");
+    check(same.pictureChange == 0 && same.soundSame && same.frames == 90, "a video is the same as itself");
+    check(!same.hasWatermark, "no watermark is made up");
+    const Score other = scoreReel(folder / "one.mp4", folder / "two.mp4");
+    check(other.pictureChange > 0, "a change in the picture is noticed");
+    check(run({"ffmpeg", "-v", "error", "-y", "-i", (folder / "one.mp4").string(), "-c:v", "copy", "-c:a", "aac", "-b:a", "32k",
+               (folder / "sound.mp4").string()}).exitCode == 0, "made another sound");
+    check(!scoreReel(folder / "one.mp4", folder / "sound.mp4").soundSame, "a change in the sound is noticed");
+    check(peakMemory() > 1, "memory is measured");
+}
+
+void testManyAtOnce(const fs::path& folder, const std::string& storylab) {
+    const fs::path reels = folder / "my reels";
+    fs::create_directory(reels);
+    makeClip(reels / "a.mp4", Clip());
+    fs::copy_file(reels / "a.mp4", reels / "c.MP4");
+    std::ofstream(reels / "b.mp4") << "this is not a video";
+    std::ofstream(reels / "notes.txt") << "nor is this";
+    Clip plain;
+    plain.endCard = false;
+    makeClip(reels / "d.mp4", plain);
+
+    const ProcessResult first = run({storylab, "clean", reels.string()});
+    check(first.exitCode == 1, "one failure is reported");
+    check(first.output.find("2 cleaned, 1 skipped, 1 failed") != std::string::npos, "the summary counts them: " + first.output);
+    check(fs::exists(reels / "a_clean.mp4") && fs::exists(reels / "c_clean.MP4"), "a failure does not stop the rest");
+    const ProcessResult again = run({storylab, "clean", reels.string()});
+    check(again.output.find("already there: 2") != std::string::npos && !fs::exists(reels / "a_clean_2.mp4") &&
+              !fs::exists(reels / "a_clean_clean.mp4"), "a second time cleans nothing twice");
+}
+
 void testClearErrors(const fs::path& folder) {
     checkFails([&] { readVideoInfo(folder / "missing.mp4"); }, "a missing file");
     checkFails([&] { readVideoInfo(folder); }, "a folder");
@@ -343,7 +451,9 @@ void testCommand(const fs::path& folder, const std::string& storylab) {
     check(fs::exists(folder / "command_clean.mp4"), "clean saves a new file");
     const std::vector<std::vector<std::string>> mistakes = {
         {storylab, "clean"},          {storylab, "clean", file, "--end", "abc"}, {storylab, "clean", file, "--end", "-1"},
-        {storylab, "clean", file, "--end"}, {storylab, "clean", file, "--what"},  {storylab, "dance"}};
+        {storylab, "clean", file, "--end"}, {storylab, "clean", file, "--what"},  {storylab, "dance"},
+        {storylab, "clean", file, "--mark", "1,2,3"}, {storylab, "clean", file, "--mark", "90,1,20,5"},
+        {storylab, "clean", file, "--method", "smudge"}, {storylab, "clean", file, file, "-o", "x.mp4"}};
     for (const auto& mistake : mistakes) check(run(mistake).exitCode == 1, "a mistake gives an error: " + mistake.back());
 }
 
@@ -366,6 +476,10 @@ int main(int argc, char** argv) {
         {"late-swap", testLateSwap},
         {"never-overwrites", testNeverOverwrites},
         {"progress-and-cancel", testProgressAndCancel},
+        {"marked-by-hand", testMarkedByHand},
+        {"biggest-free-part", [](const fs::path&) { testBiggestFreePart(); }},
+        {"score", testScore},
+        {"many-at-once", [&](const fs::path& folder) { testManyAtOnce(folder, storylab); }},
         {"clear-errors", testClearErrors},
         {"command", [&](const fs::path& folder) { testCommand(folder, storylab); }},
     };

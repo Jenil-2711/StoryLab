@@ -3,27 +3,33 @@
 #include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QLabel>
 #include <QListWidget>
+#include <QMenu>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPointer>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScrollArea>
 #include <QShortcut>
 #include <QSlider>
 #include <QStandardPaths>
 #include <QStyle>
 #include <QThreadPool>
 #include <QVBoxLayout>
+#include <cmath>
+#include <initializer_list>
+#include <limits>
 
-#include "app/cleaner.h"
 #include "app/library.h"
 #include "app/pictures.h"
 #include "app/player.h"
+#include "app/queue.h"
 #include "app/theme.h"
 #include "app/timeline.h"
 
@@ -74,8 +80,8 @@ QPixmap smallPicture(const QImage& image) {
 
 }  // namespace
 
-EditorPage::EditorPage(Library* library, Cleaner* cleaner, QWidget* parent)
-    : QWidget(parent), library_(library), cleaner_(cleaner) {
+EditorPage::EditorPage(Library* library, Queue* queue, QWidget* parent)
+    : QWidget(parent), library_(library), queue_(queue) {
     setObjectName("page");
     setAttribute(Qt::WA_StyledBackground);
     auto* all = new QVBoxLayout(this);
@@ -92,37 +98,15 @@ EditorPage::EditorPage(Library* library, Cleaner* cleaner, QWidget* parent)
     all->addWidget(buildTimeline());
 
     connect(library_, &Library::changed, this, &EditorPage::refreshList);
-    connect(cleaner_, &Cleaner::progress, this, [this](const QString& id, double done) {
-        if (id != id_) return;
-        progress_->setValue(int(done * 100));
-        QString text = done < 0.15 ? "Looking for the watermark..." : QString("Cleaning... %1%").arg(int(done * 100));
-        if (done > 0.25) {
-            const int left = int(cleaning_.elapsed() / 1000.0 * (1 - done) / done) + 1;
-            text += left < 60 ? QString("\nAbout %1 seconds left").arg((left + 4) / 5 * 5) : QString("\nAbout %1 minutes left").arg((left + 59) / 60);
-        }
-        say(text);
+    connect(queue_, &Queue::changed, this, &EditorPage::refreshPanel);
+    connect(queue_, &Queue::ended, this, [this](const QString& id) {
+        const Queue::Item* const item = queue_->find(id);
+        if (id != id_ || !item || item->step != Queue::Step::Cleaned) return;
+        open(id);
+        player_->showClean(true);
+        after_->setChecked(true);
+        loadPictures();
     });
-    connect(cleaner_, &Cleaner::finished, this,
-            [this](const QString& id, const QString& output, double cut, bool removed) {
-                library_->setClean(id, output, cut, removed);
-                if (id == id_) {
-                    open(id);
-                    player_->showClean(true);
-                    after_->setChecked(true);
-                    loadPictures();
-                }
-                refreshPanel();
-            });
-    const auto endWith = [this](const QString& id, const QString& text, const char* kind) {
-        refreshPanel();
-        if (id == id_) say(text, kind);
-    };
-    connect(cleaner_, &Cleaner::nothingToClean, this, [endWith](const QString& id) {
-        endWith(id, "Nothing to clean was found in this reel.", "quiet");
-    });
-    connect(cleaner_, &Cleaner::cancelled, this, [endWith](const QString& id) { endWith(id, "Stopped.", "quiet"); });
-    connect(cleaner_, &Cleaner::failed, this,
-            [endWith](const QString& id, const QString& problem) { endWith(id, problem, "problem"); });
 
     const auto key = [this](const QKeySequence& keys, auto action) {
         auto* shortcut = new QShortcut(keys, this);
@@ -241,14 +225,29 @@ QWidget* EditorPage::buildPreview() {
         timeline_->setDuration(seconds);
         showTime();
     });
+    connect(player_, &Player::drawn, this, [this](const storylab::Mark& mark) {
+        changeMarks([&](std::vector<storylab::Mark>& marks) { marks.push_back(mark); });
+    });
     return box;
 }
 
 QWidget* EditorPage::buildCleanPanel() {
     auto* box = panel();
     box->setFixedWidth(270);
-    auto* column = new QVBoxLayout(box);
-    column->setContentsMargins(18, 18, 18, 18);
+    // In a low window the panel scrolls instead of squeezing everything together.
+    auto* content = new QWidget;
+    content->setObjectName("scrolled");
+    auto* scroll = new QScrollArea;
+    scroll->setWidget(content);
+    scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    scroll->viewport()->setAutoFillBackground(false);
+    scroll->setFocusPolicy(Qt::NoFocus);
+    auto* outside = new QVBoxLayout(box);
+    outside->setContentsMargins(4, 4, 4, 4);
+    outside->addWidget(scroll);
+    auto* column = new QVBoxLayout(content);
+    column->setContentsMargins(14, 14, 14, 14);
     column->setSpacing(14);
     auto* title = new QHBoxLayout;
     auto* picture = new QLabel;
@@ -266,7 +265,36 @@ QWidget* EditorPage::buildCleanPanel() {
         box2->setChecked(true);
         box2->setFocusPolicy(Qt::TabFocus);
         column->addWidget(box2);
-        connect(box2, &QCheckBox::toggled, this, &EditorPage::refreshPanel);
+        connect(box2, &QCheckBox::toggled, this, &EditorPage::saveChoices);
+    }
+
+    method_ = new QComboBox;
+    method_->addItem("Rebuild the picture");
+    method_->addItem("Blur it");
+    method_->addItem("Crop it away");
+    method_->setItemData(0, "Brings back what is behind it. This usually looks best.", Qt::ToolTipRole);
+    method_->setItemData(1, "Makes it unreadable, and leaves a soft patch.", Qt::ToolTipRole);
+    method_->setItemData(2, "Cuts off the sides of the video it is on. Good for a mark near an edge.", Qt::ToolTipRole);
+    method_->setAccessibleName("What to do with the watermark");
+    method_->setFocusPolicy(Qt::TabFocus);
+    byHand_ = new QPushButton;
+    byHand_->setFocusPolicy(Qt::TabFocus);
+    connect(byHand_, &QPushButton::clicked, this, [this] { setDrawing(!drawing_); });
+    markHint_ = label("", "quiet");
+    markHint_->setWordWrap(true);
+    markRows_ = new QVBoxLayout;
+    markRows_->setSpacing(4);
+    column->addWidget(method_);
+    column->addWidget(markHint_);
+    column->addLayout(markRows_);
+    column->addWidget(byHand_);
+    connect(method_, &QComboBox::activated, this, &EditorPage::saveChoices);
+    {
+        const Choices& choices = library_->choices();
+        const QSignalBlocker one(endCard_), two(watermark_);
+        endCard_->setChecked(choices.cutEndCard);
+        watermark_->setChecked(choices.removeWatermark);
+        method_->setCurrentIndex(int(choices.method));
     }
     column->addSpacing(6);
     clean_ = new QPushButton("Quick Clean");
@@ -277,9 +305,8 @@ QWidget* EditorPage::buildCleanPanel() {
     cancel_ = new QPushButton("Cancel");
     cancel_->setFocusPolicy(Qt::TabFocus);
     connect(cancel_, &QPushButton::clicked, this, [this] {
-        cleaner_->cancel();
+        queue_->cancel(id_);
         cancel_->setEnabled(false);
-        say("Stopping...");
     });
     progress_ = new QProgressBar;
     progress_->setTextVisible(false);
@@ -334,7 +361,9 @@ void EditorPage::open(const QString& id) {
     if (another) {
         player_->close();
         timeline_->setPictures({});
-        say("");
+        saved_.clear();
+        setDrawing(false);
+        cleaning_.invalidate();
     }
     player_->open(reel->original, reel->clean);
     before_->setEnabled(reel->isClean());
@@ -347,11 +376,14 @@ void EditorPage::open(const QString& id) {
     for (int i = 0; i < list_->count(); ++i) {
         if (list_->item(i)->data(Qt::UserRole).toString() == id) list_->setCurrentRow(i);
     }
-    if (!QFile::exists(reel->original)) say("The original file was moved or deleted.", "problem");
+    refreshMarks();
     refreshPanel();
 }
 
-void EditorPage::leave() { player_->pause(); }
+void EditorPage::leave() {
+    player_->pause();
+    setDrawing(false);
+}
 
 void EditorPage::forget(const QString& id) {
     if (id != id_) return;
@@ -374,32 +406,151 @@ void EditorPage::refreshList() {
 }
 
 void EditorPage::refreshPanel() {
-    const Reel* reel = library_->find(id_);
-    const bool mine = cleaner_->isBusy() && cleaner_->current() == id_;
-    const bool other = cleaner_->isBusy() && !mine;
+    const Reel* const reel = library_->find(id_);
+    const Queue::Item* const item = queue_->find(id_);
+    const bool busy = queue_->isBusyWith(id_), working = busy && item->step == Queue::Step::Working;
     const bool something = endCard_->isChecked() || watermark_->isChecked();
-    endCard_->setEnabled(!mine);
-    watermark_->setEnabled(!mine);
-    clean_->setVisible(!mine);
-    progress_->setVisible(mine);
-    cancel_->setVisible(mine);
-    cancel_->setEnabled(mine);
-    clean_->setEnabled(reel && !other && something && QFile::exists(reel->original));
+    const bool there = reel && QFile::exists(reel->original);
+    for (QWidget* widget : std::initializer_list<QWidget*>{endCard_, watermark_}) widget->setEnabled(!busy);
+    for (QWidget* widget : std::initializer_list<QWidget*>{method_, byHand_}) widget->setEnabled(!busy && watermark_->isChecked());
+    clean_->setVisible(!busy);
+    progress_->setVisible(busy);
+    cancel_->setVisible(busy);
+    if (!busy) cancel_->setEnabled(true);
+    clean_->setEnabled(there && something && !drawing_);
     clean_->setText(reel && reel->isClean() ? "Clean again" : "Quick Clean");
-    download_->setEnabled(reel && reel->isClean() && !mine);
-    if (!reel || mine) return;
-    if (other) {
-        say("Another reel is being cleaned. This one can go next.");
+    download_->setEnabled(reel && reel->isClean() && !busy);
+    if (!reel) return;
+
+    if (busy) {
+        progress_->setValue(working ? int(item->done * 100) : 0);
+        if (!working) {
+            cleaning_.invalidate();
+            say("Waiting for its turn.");
+            return;
+        }
+        if (!cleaning_.isValid()) {
+            cleaning_.start();
+            startedAt_ = item->done;
+        }
+        if (!cancel_->isEnabled()) {
+            say("Stopping...");
+            return;
+        }
+        QString text = item->done < 0.15 ? "Looking for the watermark..." : QString("Cleaning... %1%").arg(int(item->done * 100));
+        const double since = item->done - startedAt_;
+        if (since > 0.15) {
+            const int left = int(cleaning_.elapsed() / 1000.0 * (1 - item->done) / since) + 1;
+            text += left < 60 ? QString("\nAbout %1 seconds left").arg((left + 4) / 5 * 5) : QString("\nAbout %1 minutes left").arg((left + 59) / 60);
+        }
+        say(text);
+        return;
+    }
+    cleaning_.invalidate();
+    if (!there) {
+        say("The original file was moved or deleted.", "problem");
+    } else if (!saved_.isEmpty()) {
+        say(saved_, "good");
+    } else if (item && item->step == Queue::Step::Failed) {
+        say(item->problem, "problem");
+    } else if (item && item->step == Queue::Step::Nothing) {
+        say("Nothing to clean was found in this reel. If you can see a watermark, mark it by hand.");
+    } else if (item && item->step == Queue::Step::Stopped) {
+        say("Stopped.");
+    } else if (!something) {
+        say("Choose at least one thing to clean.");
     } else if (reel->isClean()) {
         QStringList done;
         done << (reel->secondsCut > 0 ? QString("✓ Cut %1 seconds of end card").arg(reel->secondsCut, 0, 'f', 1)
                                       : QString("– No end card was cut"));
         done << (reel->watermarkRemoved ? "✓ Removed the watermark" : "– No watermark was removed");
         say(done.join("\n"), "good");
-    } else if (!something) {
-        say("Choose at least one thing to clean.");
-    } else if (message_->objectName() != "problem") {
+    } else {
         say("");
+    }
+}
+
+void EditorPage::saveChoices() {
+    Choices choices = library_->choices();
+    choices.cutEndCard = endCard_->isChecked();
+    choices.removeWatermark = watermark_->isChecked();
+    choices.method = storylab::Method(method_->currentIndex());
+    library_->setChoices(choices);
+    if (!choices.removeWatermark) setDrawing(false);
+    refreshMarks();
+    refreshPanel();
+}
+
+void EditorPage::setDrawing(bool drawing) {
+    drawing_ = drawing;
+    if (drawing) before_->setChecked(true);  // the watermark is only on the original
+    player_->setDrawing(drawing);
+    refreshMarks();
+    refreshPanel();
+}
+
+void EditorPage::changeMarks(const std::function<void(std::vector<storylab::Mark>&)>& change) {
+    const Reel* const reel = library_->find(id_);
+    if (!reel) return;
+    std::vector<storylab::Mark> marks = reel->marks;
+    change(marks);
+    library_->setMarks(id_, marks);
+    refreshMarks();
+}
+
+// One row for every box, with a menu to say when it is used.
+void EditorPage::refreshMarks() {
+    while (QLayoutItem* const row = markRows_->takeAt(0)) {
+        if (row->widget()) {
+            row->widget()->hide();
+            row->widget()->deleteLater();
+        }
+        delete row;
+    }
+    const Reel* const reel = library_->find(id_);
+    const std::vector<storylab::Mark> marks = reel && watermark_->isChecked() ? reel->marks : std::vector<storylab::Mark>();
+    player_->setMarks(marks);
+    byHand_->setText(drawing_ ? "Done" : marks.empty() ? "Mark it by hand" : "Change the boxes");
+    markHint_->setVisible(drawing_ || !marks.empty());
+    markHint_->setText(!drawing_ ? "Only what is in your boxes is removed:"
+                       : marks.empty() ? "Draw a box around the watermark on the video."
+                                       : "If it jumps, draw a box for each place, and use ⋯ to say when.");
+    for (size_t i = 0; i < marks.size(); ++i) {
+        const storylab::Mark& mark = marks[i];
+        const bool open = !std::isfinite(mark.to);
+        const QString when = mark.from <= 0 && open ? QString("whole reel")
+                             : open                 ? "from " + theme::timeText(mark.from)
+                                    : theme::timeText(mark.from) + " to " + theme::timeText(mark.to);
+        auto* row = new QPushButton(QString("Box %1: %2   ⋯").arg(i + 1).arg(when));
+        row->setObjectName("row");
+        row->setFocusPolicy(Qt::TabFocus);
+        auto* menu = new QMenu(row);
+        const auto item = [&](const QString& text, const std::function<void(std::vector<storylab::Mark>&, double)>& change) {
+            connect(menu->addAction(text), &QAction::triggered, this, [this, change] {
+                const double now = player_->position();
+                // Let the menu close first, because this replaces its button.
+                QMetaObject::invokeMethod(this, [this, change, now] {
+                    changeMarks([&](std::vector<storylab::Mark>& list) { change(list, now); });
+                }, Qt::QueuedConnection);
+            });
+        };
+        item("Starts at this moment", [i](std::vector<storylab::Mark>& list, double now) {
+            list[i].from = now;
+            if (list[i].to <= now) list[i].to = std::numeric_limits<double>::infinity();
+        });
+        item("Ends at this moment", [i](std::vector<storylab::Mark>& list, double now) {
+            if (now <= 0) return;
+            list[i].to = now;
+            if (list[i].from >= now) list[i].from = 0;
+        });
+        item("Use for the whole reel", [i](std::vector<storylab::Mark>& list, double) {
+            list[i].from = 0;
+            list[i].to = std::numeric_limits<double>::infinity();
+        });
+        menu->addSeparator();
+        item("Remove this box", [i](std::vector<storylab::Mark>& list, double) { list.erase(list.begin() + long(i)); });
+        connect(row, &QPushButton::clicked, menu, [row, menu] { menu->popup(row->mapToGlobal(QPoint(0, row->height()))); });
+        markRows_->addWidget(row);
     }
 }
 
@@ -426,53 +577,26 @@ void EditorPage::loadPictures() {
 }
 
 void EditorPage::quickClean() {
-    const Reel* reel = library_->find(id_);
-    if (!reel || cleaner_->isBusy()) return;
+    if (!library_->find(id_) || queue_->isBusyWith(id_)) return;
     player_->pause();
-    progress_->setValue(0);
-    cleaning_.start();
-    say("Looking for the end card...");
-    cleaner_->start(id_, reel->original, library_->placeForClean(id_), endCard_->isChecked(), watermark_->isChecked());
-    refreshPanel();
+    saved_.clear();
+    queue_->add({id_});
 }
 
 void EditorPage::download() {
     const Reel* reel = library_->find(id_);
     if (!reel || !reel->isClean()) return;
-    const QString folder = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
-    const QString ending = QFileInfo(reel->clean).suffix();
-    const QString base = folder + "/" + reel->name() + "_clean";
-    QString suggestion = base + "." + ending;
-    for (int n = 2; QFile::exists(suggestion); ++n) suggestion = QString("%1_%2.%3").arg(base).arg(n).arg(ending);
-    const QString file = QFileDialog::getSaveFileName(this, "Download the clean reel", suggestion);
+    const QString file = QFileDialog::getSaveFileName(this, "Download the clean reel",
+                                                      library_->freeName(id_, library_->choices().downloadFolder));
     if (file.isEmpty()) return;
-    const QString problem = saveTo(file);
-    if (problem.isEmpty()) {
-        say("✓ Saved as " + QFileInfo(file).fileName(), "good");
-    } else {
+    const QString problem = library_->saveClean(id_, file);
+    if (!problem.isEmpty()) {
         say(problem, "problem");
+        return;
     }
-}
-
-QString EditorPage::saveTo(const QString& file) const {
-    const Reel* reel = library_->find(id_);
-    if (!reel || !reel->isClean()) return "There is no clean reel to save yet.";
-    const QFileInfo target(file);
-    if (target.exists() && (target == QFileInfo(reel->original) || target == QFileInfo(reel->clean))) {
-        return "That is your original. Please choose another name, so it stays safe.";
-    }
-    // The person already agreed in the dialog if this replaces a file. Copy
-    // beside it first, so the old one is only replaced by a complete new one.
-    const QString part = target.absolutePath() + "/." + target.fileName() + ".part";
-    QFile::remove(part);
-    if (!QFile::copy(reel->clean, part)) return "Could not save there. Is there enough space, and may StoryLab write there?";
-    if (target.exists() && !QFile::remove(file)) {
-        QFile::remove(part);
-        return "Could not replace that file.";
-    }
-    if (!QFile::rename(part, file)) {
-        QFile::remove(part);
-        return "Could not save there.";
-    }
-    return {};
+    Choices choices = library_->choices();
+    choices.downloadFolder = QFileInfo(file).absolutePath();
+    library_->setChoices(choices);
+    saved_ = "✓ Saved as " + QFileInfo(file).fileName();
+    refreshPanel();
 }

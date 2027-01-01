@@ -2,6 +2,7 @@
 
 #include <QAudioDevice>
 #include <QMediaDevices>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QUrl>
 #include <QVideoFrame>
@@ -119,13 +120,84 @@ void Player::seek(double seconds) {
     player->setPosition(std::clamp<qint64>(qint64(seconds * 1000), 0, std::max<qint64>(0, player->duration() - 1)));
 }
 
+void Player::setMarks(const std::vector<storylab::Mark>& marks) {
+    marks_ = marks;
+    update();
+}
+
+void Player::setDrawing(bool drawing) {
+    drawing_ = drawing;
+    dragging_ = false;
+    setCursor(drawing ? Qt::CrossCursor : Qt::ArrowCursor);
+    update();
+}
+
+QRectF Player::pictureArea() const {
+    const QImage& picture = versions_[shown_].picture;
+    if (picture.isNull()) return {};
+    const QSizeF size = QSizeF(picture.size()).scaled(this->size(), Qt::KeepAspectRatio);
+    return {QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size};
+}
+
 void Player::paintEvent(QPaintEvent*) {
     const QImage& picture = versions_[shown_].picture;
     if (picture.isNull()) return;
     QPainter p(this);
-    p.setRenderHint(QPainter::SmoothPixmapTransform);
-    const QSizeF size = QSizeF(picture.size()).scaled(this->size(), Qt::KeepAspectRatio);
-    p.drawImage(QRectF(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size), picture);
+    p.setRenderHints(QPainter::SmoothPixmapTransform | QPainter::Antialiasing);
+    const QRectF area = pictureArea();
+    p.drawImage(area, picture);
+
+    const auto box = [&](const QRectF& rect, bool now) {
+        QColor line = theme::kAccent, fill = theme::kAccent;
+        line.setAlpha(now ? 255 : 90);
+        fill.setAlpha(now ? 60 : 15);
+        p.setPen(QPen(line, 2, now ? Qt::SolidLine : Qt::DashLine));
+        p.setBrush(fill);
+        p.drawRect(rect);
+    };
+    // The clean reel has nothing left to mark.
+    if (shown_ == 0) {
+        const double time = position();
+        for (size_t i = 0; i < marks_.size(); ++i) {
+            const storylab::Mark& mark = marks_[i];
+            const QRectF rect(area.x() + mark.x * area.width(), area.y() + mark.y * area.height(), mark.width * area.width(),
+                              mark.height * area.height());
+            box(rect, time >= mark.from && time <= mark.to);
+            p.setPen(Qt::white);
+            p.drawText(rect.adjusted(5, 2, 0, 0), Qt::AlignLeft | Qt::AlignTop, QString::number(i + 1));
+        }
+    }
+    if (dragging_) box(QRectF(dragStart_, dragEnd_).normalized().intersected(area), true);
 }
 
-void Player::mousePressEvent(QMouseEvent*) { togglePlay(); }
+void Player::mousePressEvent(QMouseEvent* event) {
+    if (!drawing_) {
+        togglePlay();
+    } else if (event->button() == Qt::LeftButton && !versions_[shown_].picture.isNull()) {
+        pause();
+        dragging_ = true;
+        dragStart_ = dragEnd_ = event->position();
+    }
+}
+
+void Player::mouseMoveEvent(QMouseEvent* event) {
+    if (!dragging_) return;
+    dragEnd_ = event->position();
+    update();
+}
+
+void Player::mouseReleaseEvent(QMouseEvent* event) {
+    if (!dragging_) return;
+    dragEnd_ = event->position();
+    dragging_ = false;
+    update();
+    const QRectF area = pictureArea(), box = QRectF(dragStart_, dragEnd_).normalized().intersected(area);
+    // A click or a tiny slip is not a box.
+    if (box.width() < 6 || box.height() < 6) return;
+    storylab::Mark mark;
+    mark.x = (box.x() - area.x()) / area.width();
+    mark.y = (box.y() - area.y()) / area.height();
+    mark.width = box.width() / area.width();
+    mark.height = box.height() / area.height();
+    emit drawn(mark);
+}

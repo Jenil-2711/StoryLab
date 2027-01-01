@@ -1,16 +1,19 @@
 #include "engine/clean.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "engine/end_card.h"
 #include "engine/frames.h"
 #include "engine/healer.h"
+#include "engine/parallel.h"
 #include "engine/process.h"
 #include "engine/video_info.h"
 #include "engine/watermark.h"
@@ -102,13 +105,41 @@ std::vector<uint8_t> lastFrameFromEndCard(const FrameSource& source, const EndCa
     return wrong / full < 8 ? bright : std::vector<uint8_t>();
 }
 
-// Saves the frames we keep with the watermark filled in. One ffmpeg reads the
+// Keeps only one part of a yuv420p picture.
+void cutOut(std::vector<uint8_t>& picture, int width, int height, const Box& keep) {
+    if (keep.width == width && keep.height == height) return;
+    std::vector<uint8_t> part;
+    part.reserve(size_t(keep.width) * keep.height * 3 / 2);
+    const size_t full = size_t(width) * height;
+    const auto copy = [&](size_t start, int across, const Box& box) {
+        for (int y = box.y; y < box.y + box.height; ++y) {
+            const auto row = picture.begin() + long(start + size_t(y) * across + box.x);
+            part.insert(part.end(), row, row + box.width);
+        }
+    };
+    const Box small = {keep.x / 2, keep.y / 2, keep.width / 2, keep.height / 2};
+    copy(0, width, keep);
+    copy(full, width / 2, small);
+    copy(full + full / 4, width / 2, small);
+    picture.swap(part);
+}
+
+// What has to happen to the picture of every frame.
+struct Work {
+    size_t frames = 0;  // how many there are
+    // Changes a frame, and returns which pixels were only guessed.
+    std::function<std::vector<Mask>(size_t, std::vector<uint8_t>&)> change;
+    std::function<bool(size_t)> alone;  // true: this frame and later ones can be done at the same time
+    Box keep;                           // the part of the picture to save
+};
+
+// Saves the frames we keep with the watermark gone. One ffmpeg reads the
 // original, we change each frame, and a second ffmpeg saves the result
 // together with the original sound.
-bool saveWithoutWatermark(const FrameSource& source, const fs::path& output, const VideoInfo& info,
-                          const Watermark& watermark, double cutAt, const std::optional<EndCard>& card, const Progress& progress) {
+bool saveChanged(const FrameSource& source, const fs::path& output, const VideoInfo& info, const Work& work,
+                 double cutAt, const std::optional<EndCard>& card, const Progress& progress) {
     Command command = {"ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "yuv420p",
-                       "-s", std::to_string(source.width) + "x" + std::to_string(source.height),
+                       "-s", std::to_string(work.keep.width) + "x" + std::to_string(work.keep.height),
                        "-r", std::to_string(source.frameRate), "-itsoffset", std::to_string(source.startTime), "-i", "-",
                        "-i", ffmpegPath(source.file), "-map", "0:v", "-map", "1:a?", "-map_metadata", "1"};
     // Plain frames carry no colour details, so pass the original ones on.
@@ -123,24 +154,40 @@ bool saveWithoutWatermark(const FrameSource& source, const fs::path& output, con
     Stream reader(source.readCommand("yuv420p"), Stream::Direction::FromProgram);
     Stream writer(command, Stream::Direction::ToProgram);
     const size_t frameSize = size_t(source.width) * source.height * 3 / 2;
-    std::vector<uint8_t> frame(frameSize), finished, before;
+    std::vector<uint8_t> frame, finished;
     Healer healer(source.width, source.height);
     size_t number = 0, saved = 0;
     bool listening = true;
     const auto saveFinished = [&](bool noMoreFrames) {
         while (listening && healer.take(finished, noMoreFrames)) {
+            cutOut(finished, source.width, source.height, work.keep);
             listening = writer.write(finished.data(), finished.size());
             if (listening) ++saved;
         }
     };
-    std::vector<uint8_t> incoming(frameSize);
-    while (listening && reader.read(incoming.data(), frameSize) == frameSize) {
-        frame.swap(incoming);
-        const std::vector<Mask> guesses =
-            removeWatermark(watermark, number++, frame.data(), source.width, source.height, before);
-        healer.add(frame, guesses);
-        saveFinished(false);
-        report(progress, double(number) / source.frames);
+    // Frames are read in small groups, so that every core can clean one.
+    const size_t cores = std::clamp(std::thread::hardware_concurrency(), 1u, 16u);
+    std::vector<std::vector<uint8_t>> group(cores);
+    std::vector<std::vector<Mask>> guesses(cores);
+    while (listening) {
+        // The first frames lean on the one before them, so they go one by one.
+        const size_t wanted = work.alone(number) ? cores : 1;
+        size_t count = 0;
+        for (; count < wanted; ++count) {
+            group[count].resize(frameSize);
+            if (reader.read(group[count].data(), frameSize) != frameSize) break;
+        }
+        if (count == 0) break;
+        inParallel(count, [&](size_t i) {
+            guesses[i] = work.change(number + i, group[i]);
+        });
+        for (size_t i = 0; i < count && listening; ++i) {
+            if (i + 1 == count) frame = group[i];
+            healer.add(std::move(group[i]), guesses[i]);
+            saveFinished(false);
+            ++number;
+            report(progress, double(number) / source.frames);
+        }
     }
     if (card && listening && number > 0) {
         // The end card's own logo and handle are in the middle.
@@ -152,7 +199,7 @@ bool saveWithoutWatermark(const FrameSource& source, const fs::path& output, con
     saveFinished(true);
     const bool readAll = reader.finish() == 0;
     const bool wroteAll = writer.finish() == 0;
-    return readAll && wroteAll && saved == watermark.spotAtFrame.size();
+    return readAll && wroteAll && saved == work.frames;
 }
 
 // Saves under a temporary name first, so a failure never leaves half a video
@@ -183,6 +230,7 @@ void saveSafely(const fs::path& output, const std::function<bool(const fs::path&
 }  // namespace
 
 CleanResult cleanReel(const fs::path& input, const CleanOptions& options) {
+    const auto started = std::chrono::steady_clock::now();
     const VideoInfo info = readVideoInfo(input);
     std::vector<double> times = info.frameTimes;
     std::sort(times.begin(), times.end());
@@ -217,24 +265,74 @@ CleanResult cleanReel(const fs::path& input, const CleanOptions& options) {
     if (framesToKeep == 0) throw Error("That would cut away the whole video. Choose a shorter time.");
 
     std::optional<Watermark> watermark;
+    std::vector<MarkedArea> marked;
+    std::vector<uint8_t> before;  // used by removeWatermark() in the first moments
     FrameSource source;
-    if (!options.keepWatermark) {
-        source = FrameSource::open(input, info, framesToKeep);
+    Work work;
+    const auto part = [&](double start, double size) -> Progress {
+        return [&, start, size](double done) { return !options.progress || options.progress(start + done * size); };
+    };
+    const bool change = [&] {
+        if (options.keepWatermark) return false;
         // Finding it takes about a sixth of the time, removing it the rest.
-        watermark = findWatermark(source, [&](double done) { return !options.progress || options.progress(done * 0.15); });
+        source = FrameSource::open(input, info, framesToKeep);
+        if (!options.marks.empty()) {
+            marked = readMarks(options.marks, source, options.method == Method::Rebuild, work.frames, part(0, 0.15));
+            return true;
+        }
+        watermark = findWatermark(source, part(0, 0.15));
+        if (watermark) work.frames = watermark->spotAtFrame.size();
+        return watermark.has_value();
+    }();
+    if (!change && result.secondsCut == 0) return result;
+
+    if (change) {
+        const int width = source.width, height = source.height;
+        const auto areasAt = [&, width, height](size_t frame) {
+            return watermark ? watermarkAreas(*watermark, frame, width, height) : markedAreas(marked, frame);
+        };
+        work.keep = {0, 0, width, height};
+        work.alone = [&](size_t frame) { return !watermark || eachFrameAlone(*watermark, frame); };
+        if (options.method == Method::Crop) {
+            std::vector<Box> areas;
+            for (size_t frame = 0; frame < work.frames; ++frame) {
+                for (const Box& area : areasAt(frame)) {
+                    const bool known = std::any_of(areas.begin(), areas.end(), [&](const Box& other) {
+                        return other.x == area.x && other.y == area.y && other.width == area.width && other.height == area.height;
+                    });
+                    if (!known) areas.push_back(area);
+                }
+            }
+            work.keep = biggestFreePart(areas, width, height);
+            if (double(work.keep.width) * work.keep.height < 0.3 * width * height) {
+                throw Error("The watermark is too near the middle to crop it away: less than a third of the picture "
+                            "would be left. Please rebuild or blur it instead.");
+            }
+            work.change = [](size_t, std::vector<uint8_t>&) { return std::vector<Mask>(); };
+        } else {
+            work.change = [&, width, height](size_t frame, std::vector<uint8_t>& picture) {
+                std::vector<Mask> guesses =
+                    watermark ? removeWatermark(*watermark, frame, picture.data(), width, height, before)
+                              : fillMarks(marked, frame, picture.data(), width, height);
+                if (options.method == Method::Blur) {
+                    blurAreas(areasAt(frame), picture.data(), width, height);
+                    guesses.clear();
+                }
+                return guesses;
+            };
+        }
     }
-    if (!watermark && result.secondsCut == 0) return result;
 
     result.output = options.output ? *options.output : freeOutputName(input);
-    const bool copy = !watermark && canCopyExactly(info, framesToKeep, cutAt);
+    const bool copy = !change && canCopyExactly(info, framesToKeep, cutAt);
     saveSafely(result.output, [&](const fs::path& file) {
-        return watermark ? saveWithoutWatermark(source, file, info, *watermark, cutAt, card,
-                                                [&](double done) { return !options.progress || options.progress(0.15 + done * 0.85); })
-                         : saveTrimmed(input, file, info, framesToKeep, cutAt, copy);
+        return change ? saveChanged(source, file, info, work, cutAt, card, part(0.15, 0.85))
+                      : saveTrimmed(input, file, info, framesToKeep, cutAt, copy);
     });
-    result.watermarkRemoved = watermark.has_value();
+    result.watermarkRemoved = change;
     result.reencoded = !copy;
     result.cleaned = true;
+    result.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     return result;
 }
 
