@@ -86,7 +86,11 @@ std::vector<std::string> pieceCommand(const Clip& clip, const VideoInfo& info, c
                                       const fs::path& piece) {
     const std::string size = std::to_string(kExportWidth) + ":" + std::to_string(kExportHeight);
     const std::string length = std::to_string(double(exportFrames(clip)) / kExportRate);
-    const std::string colours = ":out_color_matrix=bt709:out_range=tv";
+    // Some videos do not say how their colours are meant. Players then go by the
+    // size: big ones are bt709. Guessing otherwise would change the colours.
+    const bool big = std::max(info.width, info.height) >= 1280 || info.height > 576;
+    const std::string meant = !info.colourSpace.empty() ? "" : big ? ":in_color_matrix=bt709" : ":in_color_matrix=bt601";
+    const std::string colours = meant + ":out_color_matrix=bt709:out_range=tv";
 
     std::string picture = "[0:V:0]setpts=PTS-STARTPTS,fps=" + std::to_string(kExportRate);
     // The last picture is held if the clip ends a moment too early.

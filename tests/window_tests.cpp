@@ -480,17 +480,33 @@ private slots:
         QCOMPARE(ended.first()[1].toString(), QString());
         QCOMPARE(storylab::run({"ffmpeg", "-v", "error", "-y", "-ss", "2.5", "-i", out.toStdString(), "-frames:v", "1", still.toStdString()}).exitCode, 0);
         const QImage exported = QImage(still).scaled(270, 480, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-        double different = 0;
-        int white = 0;
+        // The words must be in the same place and the same size, and the colours
+        // behind them the same. Players differ by a shade or two.
+        int white = 0, apart = 0, counted = 0;
+        double behind[3] = {0, 0, 0};
         for (int y = 0; y < 480; ++y) {
             for (int x = 0; x < 270; ++x) {
-                different += std::abs(qGray(preview.pixel(x, y)) - qGray(exported.pixel(x, y)));
-                white += qGray(exported.pixel(x, y)) > 200;
+                const QRgb one = preview.pixel(x, y), two = exported.pixel(x, y);
+                white += qGray(two) > 150;
+                // Scaling moves the soft edges of letters by up to a pixel, so look around a little.
+                bool near = false;
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) near = near || (preview.valid(x + dx, y + dy) && (qGray(preview.pixel(x + dx, y + dy)) > 150) == (qGray(two) > 150));
+                }
+                apart += !near;
+                if (y > 120) continue;  // no words up there
+                behind[0] += qRed(one) - qRed(two);
+                behind[1] += qGreen(one) - qGreen(two);
+                behind[2] += qBlue(one) - qBlue(two);
+                ++counted;
             }
         }
-        different /= 270 * 480;
-        QVERIFY(white > 500);  // the words are there
-        QVERIFY2(different < 4, qPrintable(QString::number(different)));
+        QVERIFY(white > 500);
+        QVERIFY2(apart < white / 100, qPrintable(QString("%1 of %2").arg(apart).arg(white)));
+        for (double& value : behind) value /= counted;
+        const QString colours = QString("red %1, green %2, blue %3").arg(behind[0]).arg(behind[1]).arg(behind[2]);
+        qInfo() << "the preview differs by" << colours;
+        QVERIFY2(std::abs(behind[0]) < 5 && std::abs(behind[1]) < 5 && std::abs(behind[2]) < 5, qPrintable(colours));
         QVERIFY(sounds::read(out).beats.size() > 8);  // and the music
     }
 
