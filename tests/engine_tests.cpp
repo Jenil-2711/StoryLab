@@ -449,7 +449,7 @@ void makeColour(const fs::path& file, const std::string& colour, const std::stri
     std::vector<std::string> command = {"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                                         "color=" + colour + ":s=" + size + ":r=" + std::to_string(rate) + ":d=3"};
     if (sound) command.insert(command.end(), {"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3"});
-    command.insert(command.end(), {"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", ffmpegPath(file)});
+    command.insert(command.end(), {"-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709", "-c:v", "libx264", "-c:a", "aac", ffmpegPath(file)});
     if (run(command).exitCode != 0) throw std::runtime_error("ffmpeg could not draw " + file.string());
 }
 
