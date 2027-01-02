@@ -132,6 +132,7 @@ struct Work {
     std::function<std::vector<Mask>(size_t, std::vector<uint8_t>&)> change;
     std::function<bool(size_t)> alone;  // true: this frame and later ones can be done at the same time
     Box keep;                           // the part of the picture to save
+    Bars bars;                          // black bars above and below the picture
 };
 
 // Saves the frames we keep with the watermark gone. One ffmpeg reads the
@@ -156,7 +157,7 @@ bool saveChanged(const FrameSource& source, const fs::path& output, const VideoI
     Stream writer(command, Stream::Direction::ToProgram);
     const size_t frameSize = size_t(source.width) * source.height * 3 / 2;
     std::vector<uint8_t> frame, finished;
-    Healer healer(source.width, source.height);
+    Healer healer(source.width, source.height, work.bars);
     size_t number = 0, saved = 0;
     bool listening = true;
     const auto saveFinished = [&](bool noMoreFrames) {
@@ -257,7 +258,10 @@ CleanResult cleanReel(const fs::path& input, const CleanOptions& options) {
             return true;
         }
         watermark = findWatermark(source, part(0, 0.15));
-        if (watermark) work.frames = watermark->spotAtFrame.size();
+        if (watermark) {
+            work.frames = watermark->spotAtFrame.size();
+            work.bars = watermark->bars;
+        }
         return watermark.has_value();
     }();
     if (!change && result.secondsCut == 0) return result;

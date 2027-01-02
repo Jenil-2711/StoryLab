@@ -275,6 +275,21 @@ void testLeavesNoGhost(const fs::path& folder) { checkNothingLeftOnBlack(folder,
 // The watermark may swap sides just before the reel ends.
 void testLateSwap(const fs::path& folder) { checkNothingLeftOnBlack(folder, "4.69"); }
 
+// The handle lies across the straight line between a black bar and the picture.
+void testKeepsBarsStraight(const fs::path& folder) {
+    makeMarkedClips(folder, "gradients=s=540x960:r=30:d=5:c0=0x3050a0:c1=0xf0e0b0:x0=0:y0=300:x1=540:y1=900:speed=0.02:seed=5,"
+                            "drawbox=x=0:y=0:w=iw:h=288:c=black:t=fill", "12");
+    const fs::path plain = folder / "plain.mp4", marked = folder / "marked.mp4";
+    const VideoInfo info = readVideoInfo(marked);
+    const auto found = findWatermark(FrameSource::open(marked, info, info.frameTimes.size()));
+    check(found && std::abs(found->bars.top - 288) <= 1 && found->bars.bottom == 960, "the bar is found");
+    const CleanResult result = cleanReel(marked, {});
+    for (const char* const area : {"124:5:391:283", "124:6:391:288"}) {
+        const double before = difference(plain, marked, area), after = difference(plain, result.output, area);
+        check(before > 8 && after < 1.5, std::string("nothing crosses the line at ") + area + ": " + std::to_string(before) + " to " + std::to_string(after));
+    }
+}
+
 void testNeverOverwrites(const fs::path& folder) {
     const fs::path file = folder / "my brother's reel \"1\".mp4";  // awkward names must work too
     makeClip(file, TestClip());
@@ -538,6 +553,7 @@ int main(int argc, char** argv) {
         {"brings-back-hidden-picture", testBringsBackHiddenPicture},
         {"leaves-no-ghost", testLeavesNoGhost},
         {"late-swap", testLateSwap},
+        {"keeps-bars-straight", testKeepsBarsStraight},
         {"never-overwrites", testNeverOverwrites},
         {"progress-and-cancel", testProgressAndCancel},
         {"marked-by-hand", testMarkedByHand},

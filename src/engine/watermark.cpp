@@ -469,6 +469,34 @@ Layer makeLayer(const Patch& white, int x, int y, double shadowSize, double shad
     return layer;
 }
 
+// Finds black bars above and below the picture. Only the left and right sides of
+// each row are looked at, because titles in a bar rarely reach that far.
+Bars findBars(const std::vector<std::pair<size_t, std::vector<uint8_t>>>& samples, int width, int height) {
+    const int strip = std::max(4, width / 18);
+    std::vector<int> brightest, lit;
+    brightest.resize(size_t(height));
+    lit.resize(size_t(height));
+    for (const auto& [n, picture] : samples) {
+        for (int y = 0; y < height; ++y) {
+            const auto row = picture.begin() + long(y) * width;
+            const int left = std::accumulate(row, row + strip, 0) / strip, right = std::accumulate(row + width - strip, row + width, 0) / strip;
+            brightest[size_t(y)] = std::max({brightest[size_t(y)], left, right});
+            lit[size_t(y)] += std::max(left, right) > 36;
+        }
+    }
+    // A bar is black from the first moment to the last, and right beside it the
+    // picture is not. Otherwise it may just be a dark video.
+    const auto isBar = [&](int y) { return brightest[size_t(y)] <= 24; };
+    const auto isPicture = [&](int y) { return y >= 0 && y < height && lit[size_t(y)] * 3 > int(samples.size()); };
+    Bars bars;
+    int top = 0, bottom = height;
+    while (top < height && isBar(top)) ++top;
+    while (bottom > top && isBar(bottom - 1)) --bottom;
+    if (top > height / 40 && isPicture(top + 3)) bars.top = top;
+    bars.bottom = bottom < height - height / 40 && isPicture(bottom - 4) ? bottom : height;
+    return bars;
+}
+
 }  // namespace
 
 std::optional<Watermark> findWatermark(const FrameSource& source, const Progress& progress) {
@@ -504,6 +532,7 @@ std::optional<Watermark> findWatermark(const FrameSource& source, const Progress
     Watermark watermark;
     watermark.frameRate = source.frameRate;
     watermark.spotAtFrame = chooseSides(scores);
+    watermark.bars = findBars(samples, width, height);
     double total = 0;
     for (size_t i = 0; i < count; ++i) total += scores[watermark.spotAtFrame[i]][i];
     if (total / count < 0.3) return std::nullopt;
@@ -1033,6 +1062,31 @@ bool carryForward(const std::vector<uint8_t>& before, uint8_t* picture, int widt
     return true;
 }
 
+// Right beside a black bar, the first rows of the picture are a little darker,
+// because the line between them is soft. How much darker is measured beside the
+// letters, and used for what was under them.
+void softenEdge(uint8_t* plane, int width, const Box& part, const std::vector<float>& fullThrough, bool atTop, float zero) {
+    constexpr int kSoft = 2, kInside = 4;
+    if (part.height <= kInside) return;
+    for (int i = 0; i < kSoft; ++i) {
+        const int y = atTop ? i : part.height - 1 - i, inner = atTop ? kInside : part.height - 1 - kInside;
+        uint8_t* const row = &plane[size_t(part.y + y) * width + part.x];
+        const uint8_t* const further = &plane[size_t(part.y + inner) * width + part.x];
+        const auto clear = [&](int x) { return fullThrough[size_t(y) * part.width + x] > 0.997f; };
+        double match = 0, size = 0;
+        for (int x = 0; x < part.width; ++x) {
+            if (!clear(x)) continue;
+            match += (row[x] - zero) * (further[x] - zero);
+            size += double(further[x] - zero) * (further[x] - zero);
+        }
+        if (size < 1) continue;
+        const double dark = std::clamp(match / size, 0.0, 1.0);
+        for (int x = 0; x < part.width; ++x) {
+            if (!clear(x)) row[x] = uint8_t(std::clamp(std::lround(zero + dark * (further[x] - zero)), 0L, 255L));
+        }
+    }
+}
+
 Box joined(const Box& a, const Box& b) {
     if (a.width == 0 || a.height == 0) return b;
     if (b.width == 0 || b.height == 0) return a;
@@ -1153,10 +1207,37 @@ std::vector<Mask> removeWatermark(const Watermark& watermark, size_t frame, uint
             }
         }
 
-        uncover(picture, width, box, cover.white, cover.through, cover.fullThrough, false);
-        Mask guess = {box, sortPixels(cover.fullThrough, box.width, box.height, 0.08f)};
-        const std::vector<uint8_t> plain = smoothPlainAreas(picture, width, box, cover.fullThrough, 8, unit);
-        for (size_t i = 0; i < plain.size(); ++i) guess.pixels[i] = guess.pixels[i] != kClear && !plain[i];
+        // The bars and the picture are worked out apart, or the straight line
+        // between them would get smeared.
+        Mask guess = {box, std::vector<uint8_t>(cover.white.size())};
+        const auto eachPart = [&](const Box& whole, int smaller, const auto& action) {
+            const int ends[] = {whole.y, std::clamp((watermark.bars.top + smaller - 1) / smaller, whole.y, whole.y + whole.height),
+                                std::clamp(watermark.bars.bottom / smaller, whole.y, whole.y + whole.height), whole.y + whole.height};
+            for (int i = 0; i < 3; ++i) {
+                const Box part = {whole.x, ends[i], whole.width, ends[i + 1] - ends[i]};
+                if (part.height > 0) action(part, size_t(part.y - whole.y) * whole.width, size_t(part.height) * whole.width, i == 1);
+            }
+        };
+        const auto rows = [](const std::vector<float>& from, size_t start, size_t size) {
+            return std::vector<float>(from.begin() + long(start), from.begin() + long(start + size));
+        };
+        const auto softRow = [&](int y) {
+            return (watermark.bars.top > 0 && y < watermark.bars.top + 2) || (watermark.bars.bottom < height && y >= watermark.bars.bottom - 2);
+        };
+        const auto softenEdges = [&](uint8_t* plane, int across, const Box& part, const std::vector<float>& full, int smaller, bool inPicture) {
+            if (!inPicture) return;
+            const float zero = smaller == 1 ? 16 : 128;
+            if (watermark.bars.top > 0 && part.y == (watermark.bars.top + smaller - 1) / smaller) softenEdge(plane, across, part, full, true, zero);
+            if (watermark.bars.bottom < height && part.y + part.height == watermark.bars.bottom / smaller) softenEdge(plane, across, part, full, false, zero);
+        };
+        eachPart(box, 1, [&](const Box& part, size_t start, size_t size, bool inPicture) {
+            const std::vector<float> full = rows(cover.fullThrough, start, size);
+            uncover(picture, width, part, rows(cover.white, start, size), rows(cover.through, start, size), full, false);
+            const std::vector<uint8_t> kinds = sortPixels(full, part.width, part.height, 0.08f);
+            const std::vector<uint8_t> plain = smoothPlainAreas(picture, width, part, full, 8, unit);
+            for (size_t i = 0; i < size; ++i) guess.pixels[start + i] = inPicture && kinds[i] != kClear && !plain[i] && !softRow(part.y + int(i) / part.width);
+            softenEdges(picture, width, part, full, 1, inPicture);
+        });
         // What was carried forward may lag behind a moving picture.
         for (int y = carried.y; y < carried.y + carried.height; ++y) {
             std::fill_n(guess.pixels.begin() + long(y - box.y) * box.width + carried.x - box.x, carried.width, uint8_t(1));
@@ -1181,8 +1262,12 @@ std::vector<Mask> removeWatermark(const Watermark& watermark, size_t frame, uint
         const std::vector<float> through = halved(cover.through), fullThrough = halved(cover.fullThrough);
         const size_t full = size_t(width) * height;
         for (uint8_t* plane : {picture + full, picture + full + full / 4}) {
-            uncover(plane, width / 2, small, none, through, fullThrough, true);
-            smoothPlainAreas(plane, width / 2, small, fullThrough, 4, unit / 2);
+            eachPart(small, 2, [&](const Box& part, size_t start, size_t size, bool inPicture) {
+                const std::vector<float> full = rows(fullThrough, start, size);
+                uncover(plane, width / 2, part, rows(none, start, size), rows(through, start, size), full, true);
+                smoothPlainAreas(plane, width / 2, part, full, 4, unit / 2);
+                softenEdges(plane, width / 2, part, full, 2, inPicture);
+            });
         }
     }
     remember();

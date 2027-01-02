@@ -77,6 +77,14 @@ void Healer::add(std::vector<uint8_t> picture, const std::vector<Mask>& guesses)
         }
     }
 
+    // Bars stand still while the picture beside them moves, so they must not help
+    // to find the movement, and nothing may be fetched from them.
+    if (bars_.any(height_)) {
+        const size_t top = size_t(std::clamp(bars_.top, 0, height_)) * width_, bottom = size_t(std::clamp(bars_.bottom, 0, height_)) * width_;
+        std::fill(frame.trust.begin(), frame.trust.begin() + long(top), uint8_t(0));
+        std::fill(frame.trust.begin() + long(bottom), frame.trust.end(), uint8_t(0));
+    }
+
     // Movement barely changes how many pixels there are of each shade, but a
     // cut to another scene does. Black bars are left out, as they always match.
     frame.shades.assign(32, 0);

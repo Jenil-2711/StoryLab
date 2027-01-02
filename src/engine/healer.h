@@ -20,7 +20,7 @@ namespace storylab {
 // It needs to look ahead, so frames come out a little later than they go in.
 class Healer {
 public:
-    Healer(int width, int height) : width_(width), height_(height) {}
+    Healer(int width, int height, const Bars& bars = {}) : width_(width), height_(height), bars_(bars) {}
 
     // Adds the next yuv420p frame and says which of its pixels are guesses.
     void add(std::vector<uint8_t> picture, const std::vector<Mask>& guesses);
@@ -61,6 +61,7 @@ private:
     void heal(size_t index);
 
     int width_, height_;
+    Bars bars_;
     std::deque<Frame> frames_;
     size_t next_ = 0;  // the first frame in frames_ that is not finished
 };

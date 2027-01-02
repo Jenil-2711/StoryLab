@@ -86,7 +86,7 @@ if(BUILD_TESTING)
   target_link_libraries(storylab_tests PRIVATE storylab_engine)
   # One entry per test, so ctest can run them at the same time.
   foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order removes-watermark brings-back-hidden-picture
-          leaves-no-ghost late-swap
+          leaves-no-ghost late-swap keeps-bars-straight
           never-overwrites progress-and-cancel marked-by-hand biggest-free-part score many-at-once
           export clear-errors command)
     add_test(NAME ${name} COMMAND storylab_tests $<TARGET_FILE:storylab> ${name})
