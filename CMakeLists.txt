@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(storylab VERSION 0.7.0 LANGUAGES CXX)
+project(storylab VERSION 0.8.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -41,6 +41,7 @@ if(Qt6_FOUND)
   add_library(storylab_window STATIC
     src/app/cleaner.cpp src/app/cleaner.h
     src/app/clip_timeline.cpp src/app/clip_timeline.h
+    src/app/dial.cpp src/app/dial.h
     src/app/editor_page.cpp src/app/editor_page.h
     src/app/exporter.cpp src/app/exporter.h
     src/app/home_page.cpp src/app/home_page.h
@@ -52,7 +53,9 @@ if(Qt6_FOUND)
     src/app/project_page.cpp src/app/project_page.h
     src/app/queue.cpp src/app/queue.h
     src/app/room.cpp src/app/room.h
+    src/app/sounds.cpp
     src/app/stage.cpp src/app/stage.h
+    src/app/text_art.cpp
     src/app/theme.cpp
     src/app/timeline.cpp src/app/timeline.h
     src/app/welcome_page.cpp src/app/welcome_page.h
@@ -88,7 +91,7 @@ if(BUILD_TESTING)
   foreach(name finds-end-card leaves-other-reels-alone frames-out-of-order removes-watermark brings-back-hidden-picture
           leaves-no-ghost late-swap keeps-bars-straight
           never-overwrites progress-and-cancel marked-by-hand biggest-free-part score many-at-once
-          export clear-errors command)
+          export text-and-music clear-errors command)
     add_test(NAME ${name} COMMAND storylab_tests $<TARGET_FILE:storylab> ${name})
   endforeach()
 

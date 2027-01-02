@@ -3,6 +3,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QFile>
+#include <QPlainTextEdit>
 #include <QPushButton>
 #include <QSignalSpy>
 #include <QTemporaryDir>
@@ -20,6 +21,7 @@
 #include "app/player.h"
 #include "app/project_page.h"
 #include "app/room.h"
+#include "app/sounds.h"
 #include "app/stage.h"
 #include "app/welcome_page.h"
 #include "engine/process.h"
@@ -218,7 +220,12 @@ private slots:
     }
 
     void editsClips() {
-        const ProjectClip ten{"a", 0, 10, storylab::Fit::ShowAll}, four{"b", 2, 6, storylab::Fit::ShowAll};
+        ProjectClip ten, four;
+        ten.reel = "a";
+        ten.end = 10;
+        four.reel = "b";
+        four.start = 2;
+        four.end = 6;
         Edit edit;
         edit.insert(0, ten);
         edit.insert(1, four);
@@ -239,7 +246,7 @@ private slots:
         QCOMPARE(edit.at(14), 2);  // the very end belongs to the last clip
 
         const auto before = edit.clips();
-        edit.beginTrim();
+        edit.begin();
         for (double end = 6; end > -5; end -= 0.7) edit.trim(0, 2, end, 8);
         QVERIFY(std::abs(edit.clips()[0].length() - Edit::kShortest) < 0.001);  // never shorter
         edit.trim(0, 2, 100, 8);
@@ -362,6 +369,129 @@ private slots:
         page->exportTo(reel_);
         QVERIFY(!page->exporter()->isBusy());
         QCOMPARE(contents(reel_), original);
+    }
+
+    void findsBeats() {
+        // A drum every half second, over a steady hum.
+        const QString song = folder_.path() + "/drums.wav";
+        QCOMPARE(storylab::run({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                                "aevalsrc='0.6*sin(2*PI*60*t)*exp(-12*mod(t,0.5))+0.05*sin(2*PI*440*t)':s=44100:d=10", song.toStdString()}).exitCode, 0);
+        const Sound sound = sounds::read(song);
+        QVERIFY(std::abs(sound.length - 10) < 0.05);
+        QCOMPARE(int(sound.loud.size()), 500);
+        QVERIFY2(sound.beats.size() >= 18 && sound.beats.size() <= 20, qPrintable(QString::number(sound.beats.size())));
+        for (const double beat : sound.beats) QVERIFY(std::abs(beat * 2 - std::round(beat * 2)) < 0.08);
+        QVERIFY(sounds::read(folder_.path() + "/nothing.wav").isEmpty());
+        QVERIFY(sounds::findBeats(QVector<float>(500, 0.1f), 50).isEmpty());  // a steady sound has no beat
+    }
+
+    void addsTextAndMusic() {
+        const QString song = folder_.path() + "/my song.wav", dark = folder_.path() + "/dark.mp4";
+        QCOMPARE(storylab::run({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
+                                "aevalsrc='0.6*sin(2*PI*60*t)*exp(-12*mod(t,0.5))|0.6*sin(2*PI*60*t)*exp(-12*mod(t,0.5))':s=44100:d=20", song.toStdString()}).exitCode, 0);
+        QCOMPARE(storylab::run({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=0x203060:s=540x960:r=30:d=4", "-pix_fmt", "yuv420p",
+                                dark.toStdString()}).exitCode, 0);
+        MainWindow window(library());
+        window.resize(1280, 820);
+        window.show();
+        window.activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(&window));
+        const QString reel = window.library().add(dark);
+        const QString id = window.projects().create();
+        window.openProject(id);
+        ProjectPage* page = window.project();
+        ClipTimeline* line = page->timeline();
+        Stage* stage = page->stage();
+        page->addReel(reel);
+        page->addReel(reel);
+        QTRY_VERIFY_WITH_TIMEOUT(stage->hasPicture(), 10000);
+        const auto drag = [](QWidget* on, QPointF from, QPointF to) {
+            QTest::mousePress(on, Qt::LeftButton, {}, from.toPoint());
+            QTest::mouseMove(on, ((from + to) / 2).toPoint());
+            QTest::mouseMove(on, to.toPoint());
+            QTest::mouseRelease(on, Qt::LeftButton, {}, to.toPoint());
+        };
+
+        // Add a title at one second, and type other words.
+        stage->seek(1);
+        page->addText(text_art::styles()[0].text);
+        QCOMPARE(line->chosenText(), 0);
+        auto* words = page->findChild<QPlainTextEdit*>();
+        QTest::keyClicks(words, "HELLO s");  // the key S must not split the clip here
+        QCOMPARE(page->edit().texts()[0].words, QString("HELLO s"));
+        QCOMPARE(page->edit().clips().size(), 2);
+
+        // Move it on the video, and make it bigger with a corner.
+        page->setFocus();
+        stage->seek(2);
+        const TextItem before = page->edit().texts()[0];
+        const QPointF middle = stage->textArea(0).center();
+        drag(stage, middle, middle + QPointF(30, 60));
+        QVERIFY(page->edit().texts()[0].x > before.x + 0.03 && page->edit().texts()[0].y > before.y + 0.03);
+        const QPointF corner = stage->textArea(0).bottomRight() + QPointF(5, 3);
+        drag(stage, corner, corner + QPointF(20, 8));
+        QVERIFY(page->edit().texts()[0].size > before.size + 5);
+
+        // On the timeline, make it end a second earlier and move it.
+        const double length = page->edit().texts()[0].length;
+        QPointF end(line->textArea(0).right() + 5, line->textArea(0).center().y());
+        drag(line, end, end - QPointF(62, 0));
+        QVERIFY(std::abs(page->edit().texts()[0].length - length + 1) < 0.15);
+        drag(line, line->textArea(0).center(), line->textArea(0).center() + QPointF(31, 0));
+        QVERIFY(std::abs(page->edit().texts()[0].at - 1.5) < 0.15);
+
+        // Music below it. Cuts then jump to its beats.
+        page->addSongs({song});
+        page->addMusic(song);
+        QCOMPARE(page->edit().music().size(), 1);
+        QVERIFY(std::abs(page->edit().music()[0].length() - 8) < 0.05);  // as long as the video
+        QTest::mouseClick(line, Qt::LeftButton, {}, line->clipArea(0).center().toPoint());
+        end = QPointF(line->clipArea(0).right() + 5, line->clipArea(0).center().y());
+        drag(line, end, end - QPointF(62 * 0.57, 0));
+        const double cut = page->edit().clips()[0].length();
+        QVERIFY2(std::abs(cut - 3.5) < 0.05, qPrintable(QString::number(cut)));
+
+        // Volumes. Muting is one step back.
+        for (QCheckBox* box : page->findChildren<QCheckBox*>()) {
+            if (box->text() == "Sound") box->click();
+        }
+        QVERIFY(page->edit().clips()[0].muted);
+        page->undo();
+        QVERIFY(!page->edit().clips()[0].muted);
+
+        // It all comes back when the project is opened again.
+        const Content made = page->edit().content();
+        QVERIFY(Projects(library() + "/projects").find(id)->content == made);
+
+        // The finished video looks like the preview.
+        stage->seek(2.5);
+        QTest::qWait(400);
+        line->choose(-1);
+        stage->chooseText(-1);
+        const QPixmap shot = stage->grab();
+        const QSizeF fit = QSizeF(1080, 1920).scaled(stage->size(), Qt::KeepAspectRatio);
+        const double ratio = shot.devicePixelRatio();
+        const QImage preview = shot.toImage().copy(QRectF((stage->width() - fit.width()) / 2 * ratio, (stage->height() - fit.height()) / 2 * ratio, fit.width() * ratio, fit.height() * ratio).toRect())
+                                   .scaled(270, 480, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        QSignalSpy ended(page->exporter(), &Exporter::ended);
+        const QString out = folder_.path() + "/with text.mp4", still = folder_.path() + "/still.png";
+        page->exportTo(out);
+        QVERIFY(ended.wait(90000));
+        QCOMPARE(ended.first()[1].toString(), QString());
+        QCOMPARE(storylab::run({"ffmpeg", "-v", "error", "-y", "-ss", "2.5", "-i", out.toStdString(), "-frames:v", "1", still.toStdString()}).exitCode, 0);
+        const QImage exported = QImage(still).scaled(270, 480, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        double different = 0;
+        int white = 0;
+        for (int y = 0; y < 480; ++y) {
+            for (int x = 0; x < 270; ++x) {
+                different += std::abs(qGray(preview.pixel(x, y)) - qGray(exported.pixel(x, y)));
+                white += qGray(exported.pixel(x, y)) > 200;
+            }
+        }
+        different /= 270 * 480;
+        QVERIFY(white > 500);  // the words are there
+        QVERIFY2(different < 4, qPrintable(QString::number(different)));
+        QVERIFY(sounds::read(out).beats.size() > 8);  // and the music
     }
 
     void tidiesEmptyProjects() {

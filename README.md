@@ -5,7 +5,7 @@
 <p align="center"><b>For Mac and Linux · Free and open source · Everything stays on your computer</b></p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/version-0.7.0-6f9a63" alt="Version 0.7.0">
+<img src="https://img.shields.io/badge/version-0.8.0-6f9a63" alt="Version 0.8.0">
 <img src="https://img.shields.io/badge/C%2B%2B-17-d9874a" alt="C++17">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c9a94f" alt="MIT license"></a>
 </p>
@@ -49,7 +49,9 @@ Your original is never changed. Space plays and pauses, and the arrow keys move 
 1. Press **New project**, and drag your reels onto the timeline.
 2. Click a clip to choose it. Drag its white ends to trim it, or drag the clip to move it.
 3. Scroll to a moment and press **Split** to cut there. **Delete** removes the chosen clip.
-4. Press **Export**.
+4. Behind **Text**, click a style and write your own words. Drag them on the video to place them.
+5. Behind **Music**, add a song of your own. Clips can jump to its beat when you trim them.
+6. Press **Export**.
 
 Projects save themselves, and every step can be undone. Your reels are never changed.
 
@@ -82,7 +84,7 @@ The clean copy is saved as `reel_clean.mp4` next to the original. `storylab --he
 
 ## What's next
 
-Text, music and effects on the timeline. The whole plan is in the [roadmap](docs/progress/ROADMAP.md).
+Speed, filters and transitions. The whole plan is in the [roadmap](docs/progress/ROADMAP.md).
 
 ## Read more
 

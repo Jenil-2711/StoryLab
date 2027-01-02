@@ -17,7 +17,7 @@ inline const QColor kQuiet(0x8b, 0x8e, 0x98);
 inline const QColor kAccent(0x1f, 0x7a, 0xff);
 inline const QColor kGood(0x3d, 0xd6, 0x8c);
 
-enum class Icon { Back, Film, Plus, Play, Pause, StepBack, StepForward, Download, Sparkle, More, Check, Down, Home, Undo, Redo, Split, Trash, Pen, Export, Scissors };
+enum class Icon { Back, Film, Plus, Play, Pause, StepBack, StepForward, Download, Sparkle, More, Check, Down, Home, Undo, Redo, Split, Trash, Pen, Export, Scissors, Text, Music, Muted };
 
 // Icons are drawn by the app itself, so they stay sharp at any size.
 QIcon icon(Icon which, const QColor& colour = kText);

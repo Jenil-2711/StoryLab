@@ -12,12 +12,12 @@ Planned work, in order. This is a plan, not a promise.
 - [x] Mark the watermark by hand, and blur or crop it
 - [x] A timeline: trim, split, reorder and join clips
 - [x] A welcome page
+- [x] Text, music, volume and fades
+- [x] A small credit line with the creator's handle
 
 ## Next
 - [ ] An optional login with Google, to have the same projects on another Mac
-- [ ] Text, music and fades
+- [ ] Speed, filters and transitions
 
 ## Later
-- [ ] A small credit line with the creator's handle
-- [ ] Speed, filters and transitions
 - [ ] An installer and version 1.0

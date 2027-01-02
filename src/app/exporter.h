@@ -2,9 +2,10 @@
 
 #include <QObject>
 #include <QString>
+#include <QTemporaryDir>
 #include <atomic>
+#include <memory>
 #include <thread>
-#include <vector>
 
 #include "engine/export.h"
 
@@ -16,7 +17,8 @@ public:
     ~Exporter() override;
 
     bool isBusy() const { return busy_; }
-    void start(const std::vector<storylab::Clip>& clips, const QString& output);
+    // "pictures" holds the texts as pictures, and is deleted when it is done.
+    void start(const storylab::Composition& video, const QString& output, std::shared_ptr<QTemporaryDir> pictures = {});
     void cancel() { stop_ = true; }
 
 signals:

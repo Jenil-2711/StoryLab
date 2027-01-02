@@ -125,6 +125,21 @@ void draw(QPainter& p, Icon which, const QColor& colour) {
             p.drawPolyline(QPolygonF({{7.5, 8.5}, {12, 4}, {16.5, 8.5}}));
             p.drawPolyline(QPolygonF({{4.5, 15}, {4.5, 20}, {19.5, 20}, {19.5, 15}}));
             break;
+        case Icon::Text:
+            p.drawPolyline(QPolygonF({{5, 7.5}, {5, 5}, {19, 5}, {19, 7.5}}));
+            p.drawLine(QPointF(12, 5), QPointF(12, 19));
+            p.drawLine(QPointF(9, 19), QPointF(15, 19));
+            break;
+        case Icon::Music:
+            p.drawPolyline(QPolygonF({{9, 18}, {9, 5.5}, {20, 3.5}, {20, 16}}));
+            p.drawEllipse(QPointF(6.5, 18), 2.5, 2.5);
+            p.drawEllipse(QPointF(17.5, 16), 2.5, 2.5);
+            break;
+        case Icon::Muted:
+            p.drawPolygon(QPolygonF({{3.5, 9.5}, {3.5, 14.5}, {7, 14.5}, {11.5, 18.5}, {11.5, 5.5}, {7, 9.5}}));
+            p.drawLine(QPointF(15.5, 9.5), QPointF(20.5, 14.5));
+            p.drawLine(QPointF(20.5, 9.5), QPointF(15.5, 14.5));
+            break;
         case Icon::Scissors:
             p.drawLine(QPointF(6.5, 4), QPointF(15.5, 16));
             p.drawLine(QPointF(17.5, 4), QPointF(8.5, 16));
@@ -239,6 +254,15 @@ QString styleSheet() {
         #segment { background: transparent; color: %quiet; padding: 5px 14px; border-radius: 6px; }
         #segment:checked { background: #3a3d45; color: %text; }
         #segment:disabled { background: transparent; color: #50535c; }
+        #sources { background: transparent; }
+        #source { background: transparent; border: none; border-radius: 7px; color: %quiet; font-size: 11px; padding: 6px 0; }
+        #source:hover { background: #24262b; }
+        #source:checked { background: %raised; color: %text; }
+        #source:focus { border: 1px solid %accent; }
+        #words { background: #15161a; border: 1px solid #3a3d45; border-radius: 7px; padding: 4px 6px; font-size: 14px; }
+        #words:focus { border-color: %accent; }
+        #letter { padding: 0; font-weight: 700; }
+        #letter:checked { background: %accent; }
         #tab { background: transparent; color: %quiet; font-size: 15px; font-weight: 600; padding: 6px 2px; border-radius: 0; border-bottom: 2px solid transparent; }
         #tab:hover { color: %text; }
         #tab:checked { color: %text; border-bottom: 2px solid %accent; }
@@ -260,6 +284,9 @@ QString styleSheet() {
         QCheckBox:disabled { color: #5d606a; }
         #row { text-align: left; padding: 6px 10px; }
         #banner { background: %panel; border: 1px solid %border; border-radius: 8px; }
+        QSlider::groove:horizontal:disabled, QSlider::handle:horizontal:disabled { background: #3a3d45; }
+        QSlider::sub-page:horizontal { background: %accent; border-radius: 1px; }
+        QSlider::sub-page:horizontal:disabled { background: #3a3d45; }
         QComboBox { background: %raised; border: none; border-radius: 7px; padding: 8px 12px; }
         QComboBox:disabled { color: #5d606a; background: #222429; }
         QComboBox:focus { border: 1px solid %accent; }

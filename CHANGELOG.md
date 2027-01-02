@@ -2,6 +2,18 @@
 
 All notable changes are listed here, newest first. The longer story of each change, including bugs and what was learned, is in [`docs/progress/`](docs/progress/).
 
+## [0.8.0] - 2027-01-02
+
+### Added
+- Text on your videos: five styles to begin with, and your own words, font, size, colour, outline and fades. Drag it on the video to place it.
+- Music from your own files, with its sound wave, volume and fades.
+- Volume, mute and fades for every clip, and one slider that makes all reels quieter.
+- Snap cuts to the beat: the end of a clip jumps to a beat of the music.
+- A credit line for the creator of a reel.
+
+### Fixed
+- Where a watermark lay across the line between a black bar and the picture, the cleaned line was a little jagged. Now it is straight.
+
 ## [0.7.0] - 2027-01-02
 
 ### Added

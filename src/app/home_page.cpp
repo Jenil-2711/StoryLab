@@ -358,11 +358,11 @@ void HomePage::refresh() {
     } else {
         for (const Project& project : projects_->all()) {
             const QString id = project.id;
-            const QImage picture = project.clips.isEmpty() ? QImage() : library_->thumbnail(project.clips.first().reel);
+            const QImage picture = project.content.clips.isEmpty() ? QImage() : library_->thumbnail(project.content.clips.first().reel);
             auto* card = new Card(id, project.name, project.length(), picture, grid_);
             const QDate day = project.changed.date(), today = QDate::currentDate();
             const QString when = day == today ? "today" : day == today.addDays(-1) ? "yesterday" : QLocale().toString(day, "MMM d");
-            card->setStatus(QString(project.clips.size() == 1 ? "%1 clip · Changed %2" : "%1 clips · Changed %2").arg(project.clips.size()).arg(when), theme::kQuiet);
+            card->setStatus(QString(project.content.clips.size() == 1 ? "%1 clip · Changed %2" : "%1 clips · Changed %2").arg(project.content.clips.size()).arg(when), theme::kQuiet);
             addCard(card, [this, id] { emit openProject(id); }, "Delete project", [this, id] { emit removeProject(id); });
         }
         empty_->setText("The videos you make will appear here.");

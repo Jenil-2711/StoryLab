@@ -4,7 +4,9 @@
 #include <QObject>
 #include <QString>
 #include <QVector>
+#include <functional>
 
+#include "app/text_art.h"
 #include "engine/export.h"
 
 // A piece of a reel on the timeline. "start" and "end" are seconds in the reel.
@@ -13,21 +15,47 @@ struct ProjectClip {
     double start = 0;
     double end = 0;
     storylab::Fit fit = storylab::Fit::ShowAll;
+    bool muted = false;
+    double volume = 1, fadeIn = 0, fadeOut = 0;
 
     double length() const { return end - start; }
-    bool operator==(const ProjectClip& other) const {
-        return reel == other.reel && start == other.start && end == other.end && fit == other.fit;
-    }
+    double loudness() const { return muted ? 0 : volume; }
+    bool operator==(const ProjectClip& other) const;
 };
 
-// The clips of one project, in order, and every step back.
+// A piece of a song under the video.
+struct ProjectMusic {
+    QString file;
+    double start = 0, end = 0;  // seconds in the song
+    double at = 0;              // when it begins in the video
+    double volume = 0.8, fadeIn = 1, fadeOut = 1;
+
+    double length() const { return end - start; }
+    bool operator==(const ProjectMusic& other) const;
+};
+
+// Everything in a project.
+struct Content {
+    QVector<ProjectClip> clips;
+    QVector<TextItem> texts;
+    QVector<ProjectMusic> music;
+    double reelsVolume = 1;  // of all reels together
+
+    bool operator==(const Content& other) const;
+    bool isEmpty() const { return clips.isEmpty() && texts.isEmpty() && music.isEmpty(); }
+};
+
+// What is in one project, and every step back.
 class Edit {
 public:
     static constexpr double kShortest = 0.1;  // seconds
 
-    explicit Edit(const QVector<ProjectClip>& clips = {}) : clips_(clips) {}
+    explicit Edit(const Content& content = {}) : now_(content) {}
 
-    const QVector<ProjectClip>& clips() const { return clips_; }
+    const Content& content() const { return now_; }
+    const QVector<ProjectClip>& clips() const { return now_.clips; }
+    const QVector<TextItem>& texts() const { return now_.texts; }
+    const QVector<ProjectMusic>& music() const { return now_.music; }
     double length() const;
     double startOf(int index) const;  // where a clip begins in the finished video
     // Which clip is shown at a moment, or -1 if there are none. "inside" receives how far into it.
@@ -39,9 +67,13 @@ public:
     bool split(double time);      // false: too close to the end of a clip
     void setFit(int index, storylab::Fit fit);
 
-    // Trimming changes the clip many times while someone drags, but is one step
-    // back. Call beginTrim() once, and then trim() as often as needed.
-    void beginTrim();
+    // Any other change, as one step back.
+    void change(const std::function<void(Content&)>& how);
+
+    // Dragging changes something many times, but is one step back. Call begin()
+    // once, and then trim() or adjust() as often as needed.
+    void begin();
+    void adjust(const std::function<void(Content&)>& how);
     void trim(int index, double start, double end, double reelLength);
 
     bool canUndo() const { return !undo_.isEmpty(); }
@@ -52,17 +84,17 @@ public:
 private:
     void remember();
 
-    QVector<ProjectClip> clips_;
-    QVector<QVector<ProjectClip>> undo_, redo_;
+    Content now_;
+    QVector<Content> undo_, redo_;
 };
 
 struct Project {
     QString id;
     QString name;
     QDateTime changed;
-    QVector<ProjectClip> clips;
+    Content content;
 
-    double length() const { return Edit(clips).length(); }
+    double length() const { return Edit(content).length(); }
 };
 
 // Keeps all projects, each in its own small file. A project only says which
@@ -77,7 +109,7 @@ public:
 
     QString create();
     void rename(const QString& id, const QString& name);
-    bool setClips(const QString& id, const QVector<ProjectClip>& clips);  // false: could not be saved
+    bool setContent(const QString& id, const Content& content);  // false: could not be saved
     void remove(const QString& id);
     // The names of the projects that use a reel.
     QStringList usedBy(const QString& reel) const;

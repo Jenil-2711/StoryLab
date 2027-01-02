@@ -25,6 +25,8 @@ Library::Library(const QString& folder, QObject* parent) : QObject(parent), fold
     choices_.cutEndCard = saved.value("cutEndCard", true).toBool();
     choices_.removeWatermark = saved.value("removeWatermark", true).toBool();
     choices_.method = storylab::Method(std::clamp(saved.value("method", 0).toInt(), 0, 2));
+    choices_.snapToBeat = saved.value("snapToBeat", true).toBool();
+    choices_.songs = saved.value("songs").toStringList();
     choices_.welcomed = saved.value("welcomed", false).toBool();
     choices_.downloadFolder = saved.value("downloadFolder").toString();
     if (choices_.downloadFolder.isEmpty() || !QDir(choices_.downloadFolder).exists()) {
@@ -106,6 +108,8 @@ void Library::setChoices(const Choices& choices) {
     saved.setValue("cutEndCard", choices.cutEndCard);
     saved.setValue("removeWatermark", choices.removeWatermark);
     saved.setValue("method", int(choices.method));
+    saved.setValue("snapToBeat", choices.snapToBeat);
+    saved.setValue("songs", choices.songs);
     saved.setValue("welcomed", choices.welcomed);
     saved.setValue("downloadFolder", choices.downloadFolder);
 }

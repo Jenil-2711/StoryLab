@@ -1,6 +1,7 @@
 #include "app/clip_timeline.h"
 
 #include <QDragEnterEvent>
+#include <QFileInfo>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
@@ -13,13 +14,16 @@
 #include "app/theme.h"
 
 namespace {
-constexpr int kTop = 34;       // above the clips: the times
+constexpr int kTimes = 30;     // above everything: the times
+constexpr int kLane = 26;      // how high a text is
+constexpr int kMusic = 38;
+constexpr int kBetween = 9;    // between the rows
+constexpr int kMostLanes = 3;  // more texts at the same time lie over each other
 constexpr int kGap = 3;        // between two clips, only to look at
 constexpr int kHandle = 13;    // how wide the white ends are
 }  // namespace
 
 ClipTimeline::ClipTimeline(QWidget* parent) : QWidget(parent) {
-    setMinimumHeight(kTop + kClipHeight + 72);
     setMouseTracking(true);
     setAcceptDrops(true);
     cut_ = new QPushButton(this);
@@ -41,9 +45,34 @@ ClipTimeline::ClipTimeline(QWidget* parent) : QWidget(parent) {
     });
 }
 
-void ClipTimeline::setClips(const QVector<ProjectClip>& clips) {
-    clips_ = clips;
-    if (chosen_ >= clips_.size()) chosen_ = -1;
+void ClipTimeline::setContent(const Content& content) {
+    content_ = content;
+    clips_ = content.clips;
+    const int sizes[] = {0, int(clips_.size()), int(content.texts.size()), int(content.music.size())};
+    if (chosen_.index >= sizes[int(chosen_.kind)]) chosen_ = {};
+
+    // Texts that are shown at the same time get rows of their own.
+    lanes_.fill(0, content.texts.size());
+    laneCount_ = content.texts.isEmpty() ? 0 : 1;
+    for (int i = 0; i < content.texts.size(); ++i) {
+        const auto free = [&](int lane) {
+            for (int k = 0; k < i; ++k) {
+                const TextItem &a = content.texts[k], &b = content.texts[i];
+                if (lanes_[k] == lane && a.at < b.at + b.length - 0.01 && b.at < a.at + a.length - 0.01) return false;
+            }
+            return true;
+        };
+        while (lanes_[i] + 1 < kMostLanes && !free(lanes_[i])) ++lanes_[i];
+        laneCount_ = std::max(laneCount_, lanes_[i] + 1);
+    }
+    beats_.clear();
+    for (const ProjectMusic& music : content.music) {
+        for (const double beat : songs_.value(music.file).sound.beats) {
+            if (beat >= music.start && beat <= music.end) beats_ << music.at + beat - music.start;
+        }
+    }
+    setFixedHeight(clipsTop() + kClipHeight + (content.music.isEmpty() ? 0 : kBetween + kMusic) + 66);
+    cut_->move(width() / 2 - cut_->width() / 2, height() - 34);
     position_ = std::clamp(position_, 0.0, length());
     cut_->setVisible(!clips_.isEmpty());
     update();
@@ -60,6 +89,16 @@ void ClipTimeline::setPictures(const QString& reel, const QVector<QImage>& pictu
     update();
 }
 
+void ClipTimeline::setSound(const QString& reel, const Sound& sound) {
+    reels_[reel].sound = sound;
+    update();
+}
+
+void ClipTimeline::setSong(const QString& file, const QString& name, const Sound& sound) {
+    songs_[file] = {name, sound.length, {}, sound};
+    setContent(content_);  // its beats are known now
+}
+
 void ClipTimeline::setPosition(double seconds) {
     if (doing_ != Doing::Nothing && doing_ != Doing::Pressing) return;
     position_ = seconds;
@@ -71,10 +110,14 @@ void ClipTimeline::setZoom(double pixelsPerSecond) {
     update();
 }
 
-void ClipTimeline::choose(int index) {
-    chosen_ = index >= 0 && index < clips_.size() ? index : -1;
+void ClipTimeline::pick(const Pick& pick) {
+    chosen_ = pick;
     update();
 }
+
+void ClipTimeline::choose(int index) { pick(index >= 0 && index < clips_.size() ? Pick{Kind::Clip, index} : Pick{}); }
+void ClipTimeline::chooseText(int index) { pick(index >= 0 && index < content_.texts.size() ? Pick{Kind::Text, index} : Pick{}); }
+void ClipTimeline::chooseMusic(int index) { pick(index >= 0 && index < content_.music.size() ? Pick{Kind::Music, index} : Pick{}); }
 
 double ClipTimeline::length() const {
     double total = 0;
@@ -84,29 +127,71 @@ double ClipTimeline::length() const {
 
 double ClipTimeline::left() const { return width() / 2.0 - position_ * zoom_ + shift_; }
 
+int ClipTimeline::clipsTop() const { return kTimes + (laneCount_ > 0 ? laneCount_ * (kLane + 5) + kBetween - 3 : 4); }
+
 QRectF ClipTimeline::clipArea(int index) const {
     double x = left();
     for (int i = 0; i < index; ++i) x += clips_[i].length() * zoom_;
-    return {x, double(kTop), std::max(2.0, clips_[index].length() * zoom_ - kGap), double(kClipHeight)};
+    return {x, double(clipsTop()), std::max(2.0, clips_[index].length() * zoom_ - kGap), double(kClipHeight)};
 }
 
-int ClipTimeline::clipAt(const QPointF& point) const {
-    for (int i = 0; i < clips_.size(); ++i) {
-        if (clipArea(i).contains(point)) return i;
+QRectF ClipTimeline::textArea(int index) const {
+    const TextItem& text = content_.texts[index];
+    return {left() + text.at * zoom_, double(kTimes + 2 + lanes_[index] * (kLane + 5)), std::max(2.0, text.length * zoom_ - kGap), double(kLane)};
+}
+
+QRectF ClipTimeline::musicArea(int index) const {
+    const ProjectMusic& music = content_.music[index];
+    return {left() + music.at * zoom_, double(clipsTop() + kClipHeight + kBetween), std::max(2.0, music.length() * zoom_ - kGap), double(kMusic)};
+}
+
+QRectF ClipTimeline::areaOf(const Pick& pick) const {
+    return pick.kind == Kind::Clip ? clipArea(pick.index) : pick.kind == Kind::Text ? textArea(pick.index) : pick.kind == Kind::Music ? musicArea(pick.index) : QRectF();
+}
+
+ClipTimeline::Pick ClipTimeline::at(const QPointF& point) const {
+    for (int i = int(content_.texts.size()) - 1; i >= 0; --i) {
+        if (textArea(i).contains(point)) return {Kind::Text, i};
     }
-    return -1;
+    for (int i = int(content_.music.size()) - 1; i >= 0; --i) {
+        if (musicArea(i).contains(point)) return {Kind::Music, i};
+    }
+    for (int i = 0; i < clips_.size(); ++i) {
+        if (clipArea(i).contains(point)) return {Kind::Clip, i};
+    }
+    return {};
 }
 
 ClipTimeline::Doing ClipTimeline::handleAt(const QPointF& point) const {
-    if (chosen_ < 0) return Doing::Nothing;
-    const QRectF area = clipArea(chosen_).adjusted(0, -4, 0, 4);
+    if (chosen_.kind == Kind::None) return Doing::Nothing;
+    const QRectF area = areaOf(chosen_).adjusted(0, -4, 0, 4);
     // A little wider than they look, so they are easy to catch. In a short
-    // clip, leave half of the inside for moving it.
+    // one, leave half of the inside for moving it.
     const double inside = std::min(6.0, area.width() / 4);
     if (point.y() < area.top() || point.y() > area.bottom()) return Doing::Nothing;
     if (point.x() >= area.left() - kHandle - 3 && point.x() <= area.left() + inside) return Doing::TrimmingStart;
     if (point.x() >= area.right() - inside && point.x() <= area.right() + kHandle + 3) return Doing::TrimmingEnd;
     return Doing::Nothing;
+}
+
+// Moves a moment to a cut, a beat or the white line, if one is very near.
+double ClipTimeline::snapped(double seconds, bool toBeats) const {
+    double best = 8 / zoom_, result = seconds;
+    const auto offer = [&](double moment) {
+        if (std::abs(moment - seconds) < best) {
+            best = std::abs(moment - seconds);
+            result = moment;
+        }
+    };
+    if (toBeats) {
+        for (const double beat : beats_) offer(beat);
+        return result;
+    }
+    double cut = 0;
+    offer(0);
+    for (const ProjectClip& clip : clips_) offer(cut += clip.length());
+    offer(position_);
+    return result;
 }
 
 int ClipTimeline::placeFor(double x, int without) const {
@@ -147,16 +232,56 @@ void ClipTimeline::paintClip(QPainter& p, const ProjectClip& clip, const QRectF&
             p.drawImage(QRectF(area.x() + x, area.y(), tile + 0.5, kClipHeight), reel->pictures[std::clamp(which, 0, int(reel->pictures.size()) - 1)]);
         }
     }
+    if (reel != reels_.constEnd()) {
+        const QRectF strip(area.x(), area.bottom() - 17, area.width(), 17);
+        if (clip.loudness() * content_.reelsVolume <= 0) {
+            p.fillRect(QRectF(area.x() + 4, area.bottom() - 20, 20, 17), QColor(0, 0, 0, 150));
+            theme::icon(theme::Icon::Muted).paint(&p, QRect(int(area.x()) + 6, int(area.bottom()) - 19, 15, 15));
+        } else if (!reel->sound.isEmpty()) {
+            p.fillRect(strip, QColor(0, 0, 0, 140));
+            paintWave(p, strip, reel->sound, clip.start, QColor(0x8f, 0xd0, 0xff), [&](double into) {
+                return clip.loudness() * content_.reelsVolume * storylab::fadeAt(into, clip.length(), clip.fadeIn, clip.fadeOut);
+            });
+        }
+    }
     p.restore();
     p.setBrush(Qt::NoBrush);
     p.setPen(QPen(QColor(255, 255, 255, 45), 1));
     p.drawPath(rounded);
 }
 
+// Bars that show how loud a sound is. "from" is where it begins in the sound.
+void ClipTimeline::paintWave(QPainter& p, const QRectF& area, const Sound& sound, double from, const QColor& colour, const std::function<double(double)>& volume) const {
+    for (double x = 2; x < area.width() - 2; x += 4) {
+        if (area.x() + x < -4) continue;
+        if (area.x() + x > width()) break;
+        const double into = x / zoom_;
+        const int first = int((from + into) * Sound::kPerSecond), last = std::max(first + 1, int((from + into + 4 / zoom_) * Sound::kPerSecond));
+        float highest = 0;
+        for (int i = std::max(0, first); i < std::min(last, int(sound.loud.size())); ++i) highest = std::max(highest, sound.loud[i]);
+        // Quiet sounds are drawn a little bigger than they are, or they could not be seen.
+        const double high = std::max(1.5, std::sqrt(highest * volume(into)) * area.height() * 0.88);
+        p.fillRect(QRectF(area.x() + x, area.center().y() - high / 2, 2.2, high), colour);
+    }
+}
+
+// The white frame with its two ends, around what is chosen.
+void ClipTimeline::paintFrame(QPainter& p, const QRectF& area) const {
+    QPainterPath outside, inside;
+    outside.addRoundedRect(area.adjusted(-kHandle, -4, kHandle, 4), 9, 9);
+    inside.addRoundedRect(area.adjusted(1, 0, -1, 0), 4, 4);
+    p.fillPath(outside.subtracted(inside), Qt::white);
+    p.setPen(QPen(QColor(0x66, 0x68, 0x72), 2, Qt::SolidLine, Qt::RoundCap));
+    for (const double x : {area.left() - kHandle / 2.0, area.right() + kHandle / 2.0}) {
+        p.drawLine(QPointF(x, area.center().y() - 6), QPointF(x, area.center().y() + 6));
+    }
+}
+
 void ClipTimeline::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     const double middle = width() / 2.0;
+    const int kTop = clipsTop();
     QFont small = font();
     small.setPixelSize(10);
 
@@ -203,24 +328,68 @@ void ClipTimeline::paintEvent(QPaintEvent*) {
             }
         }
 
-        if (chosen_ >= 0 && doing_ != Doing::Moving) {
-            const QRectF area = clipArea(chosen_);
-            QPainterPath outside, inside;
-            outside.addRoundedRect(area.adjusted(-kHandle, -4, kHandle, 4), 9, 9);
-            inside.addRoundedRect(area.adjusted(1, 0, -1, 0), 4, 4);
-            p.fillPath(outside.subtracted(inside), Qt::white);
-            p.setPen(QPen(QColor(0x66, 0x68, 0x72), 2, Qt::SolidLine, Qt::RoundCap));
-            for (const double x : {area.left() - kHandle / 2.0, area.right() + kHandle / 2.0}) {
-                p.drawLine(QPointF(x, area.center().y() - 7), QPointF(x, area.center().y() + 7));
-            }
-            if (area.right() < 20 || area.left() > width() - 20) p.setOpacity(0);  // its name goes with it
-            p.setFont(small);
-            p.setPen(theme::kQuiet);
-            const QString name = reels_.contains(clips_[chosen_].reel) ? reels_[clips_[chosen_].reel].name : "Missing";
-            const QString text = QString("%1 · %2 s").arg(name).arg(clips_[chosen_].length(), 0, 'f', 1);
-            const double x = std::clamp(area.left(), 10.0, std::max(10.0, area.right() - 60));
-            p.drawText(QRectF(x, area.bottom() + 9, 400, 14), Qt::AlignLeft, text);
-            p.setOpacity(1);
+        if (chosen_.kind == Kind::Clip && doing_ != Doing::Moving) paintFrame(p, clipArea(chosen_.index));
+    }
+
+    QFont bold = font();
+    bold.setPixelSize(12);
+    bold.setWeight(QFont::DemiBold);
+    for (int i = 0; i < content_.texts.size(); ++i) {
+        const QRectF area = textArea(i);
+        if (area.right() < 0 || area.left() > width()) continue;
+        QLinearGradient colours(area.topLeft(), area.topRight());
+        colours.setColorAt(0, QColor(0xd9, 0x54, 0x8c));
+        colours.setColorAt(1, QColor(0xb0, 0x4b, 0xb8));
+        p.setPen(Qt::NoPen);
+        p.setBrush(colours);
+        p.drawRoundedRect(area, 6, 6);
+        p.setFont(bold);
+        p.setPen(Qt::white);
+        // The words stay in sight while their beginning is out of it.
+        const QRectF words(std::max(area.left(), 0.0) + 10, area.top(), area.right() - std::max(area.left(), 0.0) - 14, area.height());
+        QString line = content_.texts[i].words;
+        line.replace('\n', ' ');
+        if (words.width() > 12) p.drawText(words, Qt::AlignVCenter, p.fontMetrics().elidedText("T  " + line, Qt::ElideRight, int(words.width())));
+        if (chosenText() == i) paintFrame(p, area);
+    }
+    for (int i = 0; i < content_.music.size(); ++i) {
+        const QRectF area = musicArea(i);
+        if (area.right() < 0 || area.left() > width()) continue;
+        const ProjectMusic& music = content_.music[i];
+        const auto song = songs_.constFind(music.file);
+        QPainterPath rounded;
+        rounded.addRoundedRect(area, 7, 7);
+        p.save();
+        p.setClipPath(rounded);
+        p.fillRect(area, QColor(0x19, 0x7a, 0x64));
+        // What comes after the end of the video will not be heard.
+        const double lasts = std::min(music.length(), length() - music.at);
+        if (song != songs_.constEnd() && !song->sound.isEmpty()) {
+            paintWave(p, area, song->sound, music.start, QColor(0xb9, 0xff, 0xe2), [&](double into) { return music.volume * storylab::fadeAt(into, lasts, music.fadeIn, music.fadeOut); });
+        }
+        p.setPen(QPen(QColor(255, 255, 255, 170), 1.3, Qt::DashLine));
+        const double stop = area.left() + lasts * zoom_;
+        if (music.fadeIn > 0) p.drawLine(QPointF(area.left(), area.bottom()), QPointF(area.left() + music.fadeIn * zoom_, area.top()));
+        if (music.fadeOut > 0) p.drawLine(QPointF(stop - music.fadeOut * zoom_, area.top()), QPointF(stop, area.bottom()));
+        if (stop < area.right()) p.fillRect(QRectF(stop, area.top(), area.right() - stop, area.height()), QColor(0x15, 0x16, 0x19, 170));
+        p.setFont(small);
+        const QString name = p.fontMetrics().elidedText("♪ " + QFileInfo(music.file).fileName(), Qt::ElideRight, 180);
+        const QRectF label(std::max(area.left(), 0.0) + 8, area.top() + 3, p.fontMetrics().horizontalAdvance(name) + 12, 15);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0x0f, 0x4f, 0x42, 210));
+        p.drawRoundedRect(label, 4, 4);
+        p.setPen(Qt::white);
+        p.drawText(label, Qt::AlignCenter, name);
+        p.restore();
+        if (chosenMusic() == i) paintFrame(p, area);
+    }
+    // Small dots for the beats, if there is room for them.
+    if (!content_.music.isEmpty() && snapping_ && zoom_ > 25) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0xff, 0xd9, 0x66));
+        for (const double beat : beats_) {
+            const double x = left() + beat * zoom_;
+            if (x > 0 && x < width() && beat <= length()) p.drawEllipse(QPointF(x, kTop + kClipHeight + kBetween / 2.0 + 0.5), 1.8, 1.8);
         }
     }
 
@@ -235,7 +404,7 @@ void ClipTimeline::paintEvent(QPaintEvent*) {
 
     p.setPen(Qt::NoPen);
     p.setBrush(Qt::white);
-    p.drawRoundedRect(QRectF(middle - 1, kTop - 10, 2, kClipHeight + 46), 1, 1);
+    p.drawRoundedRect(QRectF(middle - 1, kTimes - 4, 2, height() - kTimes - 32), 1, 1);
 
     if (doing_ == Doing::Moving) {
         const QRectF area(mouse_.x() - (pressed_.x() - clipArea(held_).x()), kTop - 18, std::max(2.0, heldClip_.length() * zoom_ - kGap), kClipHeight);
@@ -254,50 +423,96 @@ void ClipTimeline::paintEvent(QPaintEvent*) {
     }
 }
 
-void ClipTimeline::resizeEvent(QResizeEvent*) { cut_->move(width() / 2 - cut_->width() / 2, kTop + kClipHeight + 38); }
+void ClipTimeline::resizeEvent(QResizeEvent*) { cut_->move(width() / 2 - cut_->width() / 2, height() - 34); }
 
 void ClipTimeline::mousePressEvent(QMouseEvent* event) {
-    if (event->button() != Qt::LeftButton || clips_.isEmpty()) return;
+    if (event->button() != Qt::LeftButton || content_.isEmpty()) return;
     pressed_ = mouse_ = event->position();
     pressedPosition_ = position_;
     doing_ = handleAt(pressed_);
+    const Pick on = doing_ != Doing::Nothing ? chosen_ : at(pressed_);
+    held_ = on.index;
+    heldKind_ = on.kind;
+    if (on.kind == Kind::Clip) heldClip_ = clips_[held_];
+    if (on.kind == Kind::Text) {
+        heldAt_ = content_.texts[held_].at;
+        heldLength_ = content_.texts[held_].length;
+    }
+    if (on.kind == Kind::Music) {
+        heldAt_ = content_.music[held_].at;
+        heldLength_ = content_.music[held_].length();
+    }
     if (doing_ != Doing::Nothing) {
-        held_ = chosen_;
-        heldClip_ = clips_[held_];
         emit trimStarted(held_);
         return;
     }
-    held_ = clipAt(pressed_);
-    doing_ = held_ >= 0 ? Doing::Pressing : Doing::Scrolling;
+    doing_ = on.kind != Kind::None ? Doing::Pressing : Doing::Scrolling;
     if (doing_ == Doing::Scrolling) setCursor(Qt::ClosedHandCursor);
 }
 
 void ClipTimeline::dragTo(const QPointF& point) {
     mouse_ = point;
     const double by = (point.x() - pressed_.x()) / zoom_;
+    const bool clip = heldKind_ == Kind::Clip;
+    const auto place = [&](double at, double length, bool fromStart) {
+        if (heldKind_ == Kind::Text) emit textPlaced(held_, at, length);
+        else emit musicPlaced(held_, at, length, fromStart);
+    };
+    if (doing_ == Doing::Pressing) {
+        if (std::abs(point.x() - pressed_.x()) < 6 && std::abs(point.y() - pressed_.y()) < 8) return;
+        setCursor(Qt::ClosedHandCursor);
+        if (clip) {
+            doing_ = Doing::Moving;
+            edge_.start();
+        } else {
+            doing_ = Doing::Sliding;
+            pick({heldKind_, held_});
+            emit chose();
+            emit trimStarted(held_);
+        }
+    }
     switch (doing_) {
         case Doing::Scrolling:
             scrollTo(pressedPosition_ - by);
             break;
-        case Doing::Pressing:
-            if (std::abs(point.x() - pressed_.x()) < 6 && std::abs(point.y() - pressed_.y()) < 8) break;
-            doing_ = Doing::Moving;
-            heldClip_ = clips_[held_];
-            setCursor(Qt::ClosedHandCursor);
-            edge_.start();
-            [[fallthrough]];
         case Doing::Moving:
             place_ = placeFor(point.x(), held_);
             break;
+        case Doing::Sliding: {
+            // Either end may jump to something near.
+            const double at = std::max(0.0, heldAt_ + by), start = snapped(at, false), end = snapped(at + heldLength_, false) - heldLength_;
+            place(std::max(0.0, std::abs(start - at) > 0 && (end == at || std::abs(start - at) <= std::abs(end - at)) ? start : end), heldLength_, false);
+            break;
+        }
         case Doing::TrimmingStart:
-            emit trimmed(held_, heldClip_.start + by, clips_[held_].end);
-            // The end stays where it is on the screen, and the start follows the mouse.
-            shift_ = (clips_[held_].start - heldClip_.start) * zoom_;
-            break;
         case Doing::TrimmingEnd:
-            emit trimmed(held_, clips_[held_].start, heldClip_.end + by);
+            if (!clip) {
+                if (doing_ == Doing::TrimmingStart) {
+                    const double at = std::clamp(snapped(heldAt_ + by, false), 0.0, heldAt_ + heldLength_ - Edit::kShortest);
+                    place(at, heldAt_ + heldLength_ - at, true);
+                } else {
+                    place(heldAt_, std::max(Edit::kShortest, snapped(heldAt_ + heldLength_ + by, false) - heldAt_), false);
+                }
+                break;
+            }
+            {
+                // Whichever end moves, what changes in the video is where this clip
+                // stops. That moment can jump to a beat.
+                double begins = 0;
+                for (int i = 0; i < held_; ++i) begins += clips_[i].length();
+                const bool atStart = doing_ == Doing::TrimmingStart;
+                double lasts = heldClip_.length() + (atStart ? -by : by);
+                if (snapping_) lasts = snapped(begins + lasts, true) - begins;
+                if (atStart) {
+                    emit trimmed(held_, heldClip_.end - lasts, clips_[held_].end);
+                    // The end stays where it is on the screen, and the start follows the mouse.
+                    shift_ = (clips_[held_].start - heldClip_.start) * zoom_;
+                } else {
+                    emit trimmed(held_, clips_[held_].start, heldClip_.start + lasts);
+                }
+            }
             break;
-        case Doing::Nothing:
+        default:
             break;
     }
     update();
@@ -308,10 +523,10 @@ void ClipTimeline::mouseMoveEvent(QMouseEvent* event) {
         dragTo(event->position());
         return;
     }
-    setCursor(handleAt(event->position()) != Doing::Nothing ? Qt::SizeHorCursor
-              : clipAt(event->position()) >= 0              ? Qt::PointingHandCursor
-              : clips_.isEmpty()                            ? Qt::ArrowCursor
-                                                            : Qt::OpenHandCursor);
+    setCursor(handleAt(event->position()) != Doing::Nothing        ? Qt::SizeHorCursor
+              : at(event->position()).kind != Kind::None           ? Qt::PointingHandCursor
+              : content_.isEmpty()                                 ? Qt::ArrowCursor
+                                                                   : Qt::OpenHandCursor);
 }
 
 void ClipTimeline::mouseReleaseEvent(QMouseEvent* event) {
@@ -325,17 +540,17 @@ void ClipTimeline::mouseReleaseEvent(QMouseEvent* event) {
     edge_.stop();
     setCursor(Qt::ArrowCursor);
     if (did == Doing::Pressing) {
-        choose(from);
-        emit chose(from);
+        pick({heldKind_, from});
+        emit chose();
     } else if (did == Doing::Moving) {
         emit moved(from, to);
-    } else if (did == Doing::TrimmingStart || did == Doing::TrimmingEnd) {
+    } else if (did == Doing::TrimmingStart || did == Doing::TrimmingEnd || did == Doing::Sliding) {
         emit trimEnded();
     } else if ((event->position() - pressed_).manhattanLength() < 4) {
-        // A click beside the clips goes to that moment, and chooses nothing.
+        // A click beside everything goes to that moment, and chooses nothing.
         scrollTo((event->position().x() - left()) / zoom_);
         choose(-1);
-        emit chose(-1);
+        emit chose();
     }
     update();
 }

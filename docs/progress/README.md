@@ -19,3 +19,4 @@ Newest entry last. What comes next is in [ROADMAP.md](ROADMAP.md).
 | 9 | [Finishing the cleaner](09-finishing-the-cleaner.md) | Feature |
 | 10 | [The timeline](10-the-timeline.md) | Feature |
 | 11 | [The welcome page](11-the-welcome-page.md) | Feature |
+| 12 | [Text, music and sound](12-text-music-and-sound.md) | Feature |
