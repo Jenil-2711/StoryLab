@@ -1,0 +1,13 @@
+<RCC>
+  <qresource prefix="/">
+    <file>welcome/room.jpg</file>
+    <file>welcome/light.jpg</file>
+    <file>welcome/cover.jpg</file>
+    <file>welcome/peak.jpg</file>
+    <file>welcome/sea.jpg</file>
+    <file>welcome/street.jpg</file>
+    <file>welcome/dune.jpg</file>
+    <file>welcome/wood.jpg</file>
+    <file>welcome/camp.jpg</file>
+  </qresource>
+</RCC>

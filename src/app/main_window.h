@@ -10,6 +10,7 @@ class EditorPage;
 class HomePage;
 class ProjectPage;
 class QStackedWidget;
+class WelcomePage;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -30,6 +31,8 @@ public:
     Projects& projects() { return projects_; }
     ProjectPage* project() { return project_; }
     void openProject(const QString& id);
+    void showWelcome();
+    WelcomePage* welcome() { return welcome_; }
     EditorPage* editor() { return editor_; }
 
 protected:
@@ -50,4 +53,5 @@ private:
     HomePage* home_;
     EditorPage* editor_;
     ProjectPage* project_;
+    WelcomePage* welcome_;
 };

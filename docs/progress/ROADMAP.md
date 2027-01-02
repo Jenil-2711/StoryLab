@@ -11,10 +11,11 @@ Planned work, in order. This is a plan, not a promise.
 - [x] Clean many reels in one go
 - [x] Mark the watermark by hand, and blur or crop it
 - [x] A timeline: trim, split, reorder and join clips
+- [x] A welcome page
 
 ## Next
+- [ ] An optional login with Google, to have the same projects on another Mac
 - [ ] Text, music and fades
-- [ ] An optional login, to have the same projects on another Mac
 
 ## Later
 - [ ] A small credit line with the creator's handle

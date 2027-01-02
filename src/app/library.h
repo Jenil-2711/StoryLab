@@ -34,6 +34,7 @@ struct Choices {
     bool removeWatermark = true;
     storylab::Method method = storylab::Method::Rebuild;
     QString downloadFolder;
+    bool welcomed = false;  // the welcome page was seen
 };
 
 // Remembers the reels between visits. It keeps the clean copies and small

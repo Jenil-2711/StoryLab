@@ -18,3 +18,4 @@ Newest entry last. What comes next is in [ROADMAP.md](ROADMAP.md).
 | 8 | [The app window](08-the-app-window.md) | Feature |
 | 9 | [Finishing the cleaner](09-finishing-the-cleaner.md) | Feature |
 | 10 | [The timeline](10-the-timeline.md) | Feature |
+| 11 | [The welcome page](11-the-welcome-page.md) | Feature |

@@ -17,6 +17,7 @@
 #include "app/home_page.h"
 #include "app/project_page.h"
 #include "app/theme.h"
+#include "app/welcome_page.h"
 #include "engine/process.h"
 #include "engine/video_info.h"
 
@@ -33,6 +34,8 @@ MainWindow::MainWindow(const QString& libraryFolder) : library_(libraryFolder), 
     project_ = new ProjectPage(&library_, &projects_);
     pages_->addWidget(editor_);
     pages_->addWidget(project_);
+    welcome_ = new WelcomePage;
+    pages_->addWidget(welcome_);
     setCentralWidget(pages_);
     goTo(home_);
 
@@ -43,6 +46,13 @@ MainWindow::MainWindow(const QString& libraryFolder) : library_(libraryFolder), 
     });
     connect(home_, &HomePage::removeReel, this, &MainWindow::removeReel);
     connect(home_, &HomePage::downloadAll, this, &MainWindow::chooseDownloadFolder);
+    connect(home_, &HomePage::showWelcome, this, &MainWindow::showWelcome);
+    connect(welcome_, &WelcomePage::finished, this, [this] {
+        Choices choices = library_.choices();
+        choices.welcomed = true;
+        library_.setChoices(choices);
+        goHome();
+    });
     connect(home_, &HomePage::createProject, this, [this] { openProject(projects_.create()); });
     connect(home_, &HomePage::openProject, this, &MainWindow::openProject);
     connect(home_, &HomePage::removeProject, this, &MainWindow::removeProject);
@@ -74,6 +84,8 @@ void MainWindow::goHome() {
     project_->leave();
     goTo(home_);
 }
+
+void MainWindow::showWelcome() { goTo(welcome_); }
 
 void MainWindow::goTo(QWidget* page) {
     pages_->setCurrentWidget(page);

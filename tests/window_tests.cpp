@@ -19,7 +19,9 @@
 #include "app/main_window.h"
 #include "app/player.h"
 #include "app/project_page.h"
+#include "app/room.h"
 #include "app/stage.h"
+#include "app/welcome_page.h"
 #include "engine/process.h"
 #include "engine/video_info.h"
 
@@ -369,6 +371,50 @@ private slots:
         QTest::mouseClick(window.project()->findChildren<QPushButton*>().first(), Qt::LeftButton);  // back
         QVERIFY(window.home()->isVisible());
         QVERIFY(window.projects().all().isEmpty());
+    }
+
+    void welcomes() {
+        {
+            MainWindow window(library());
+            QVERIFY(!window.library().choices().welcomed);
+            window.showWelcome();
+            window.show();
+            window.activateWindow();
+            QVERIFY(QTest::qWaitForWindowActive(&window));
+            WelcomePage* page = window.welcome();
+            QVERIFY(page->isVisible());
+            Room* room = page->room();
+            const double before = room->position();
+            QTRY_VERIFY_WITH_TIMEOUT(room->position() > before + 5, 5000);  // it plays by itself
+
+            // Press the scissors on the monitor, and then a small picture. Aim
+            // again each time, because the room moves with the mouse.
+            const int clips = room->clipCount();
+            QTest::mouseClick(room, Qt::LeftButton, {}, room->cutPoint().toPoint());
+            QCOMPARE(room->clipCount(), clips + 1);
+            QTest::mouseClick(room, Qt::LeftButton, {}, room->picturePoint(5).toPoint());
+            QCOMPARE(room->clipCount(), clips + 2);
+
+            // Drag through the clips.
+            const double at = room->position();
+            const QPoint from(300, room->height() - 60);
+            QTest::mousePress(room, Qt::LeftButton, {}, from);
+            QTest::mouseMove(room, from - QPoint(60, 0));
+            QTest::mouseMove(room, from - QPoint(120, 0));
+            QVERIFY(room->position() > at + 60);
+            QTest::mouseRelease(room, Qt::LeftButton, {}, from - QPoint(120, 0));
+
+            // Google is not ready, and must not pretend to be.
+            QTest::mouseClick(page->findChildren<QPushButton*>()[0], Qt::LeftButton);
+            QVERIFY(page->isVisible());
+
+            QTest::mouseClick(button(page, "Continue without an account  →"), Qt::LeftButton);
+            QVERIFY(window.home()->isVisible());
+            // From here on, it only comes back when asked for.
+            QTest::mouseClick(button(window.home(), "Welcome page"), Qt::LeftButton);
+            QVERIFY(page->isVisible());
+        }
+        QVERIFY(Library(library()).choices().welcomed);
     }
 
     void remembersReels() {

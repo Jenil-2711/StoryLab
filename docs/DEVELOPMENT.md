@@ -51,7 +51,9 @@ src/
     process.cpp         runs ffmpeg
   app/                  the app window
     main_window.cpp     switches between the screens, adds and removes reels
-    home_page.cpp       the first screen, with your projects and reels as cards
+    welcome_page.cpp    the very first screen, with the ways to begin
+    room.cpp            the room at night on that screen, and its working monitor
+    home_page.cpp       the home screen, with your projects and reels as cards
     editor_page.cpp     the screen for one reel, with Quick Clean and Download
     project_page.cpp    the screen for making a video out of clips
     project.cpp         the clips of a project, undo and redo, and saving
@@ -65,6 +67,8 @@ src/
     cleaner.cpp         cleans in the background, so the window never freezes
     pictures.cpp        small pictures from a video
     theme.cpp           colours, icons and the style of every control
+assets/                 pictures that are built into the app
+scripts/welcome/        makes the room on the welcome page; only needed to change it
 tests/                  the automatic tests, for the engine and for the window
 docs/
   DEVELOPMENT.md        this page

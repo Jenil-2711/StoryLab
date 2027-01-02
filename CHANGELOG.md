@@ -2,6 +2,14 @@
 
 All notable changes are listed here, newest first. The longer story of each change, including bugs and what was learned, is in [`docs/progress/`](docs/progress/).
 
+## [0.7.0] - 2027-01-02
+
+### Added
+- A welcome page: an editor's room at night, with a monitor that works. Drag through its clips, cut them with the scissors and add more. The clip that is shown lights the whole room.
+- It is shown the first time, and later from the home screen.
+
+Logging in with Google is not ready yet, and the page says so. StoryLab works fully without an account.
+
 ## [0.6.0] - 2027-01-02
 
 ### Added
