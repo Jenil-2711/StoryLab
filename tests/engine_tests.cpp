@@ -275,6 +275,21 @@ void testLeavesNoGhost(const fs::path& folder) { checkNothingLeftOnBlack(folder,
 // The watermark may swap sides just before the reel ends.
 void testLateSwap(const fs::path& folder) { checkNothingLeftOnBlack(folder, "4.69"); }
 
+// The handle lies across the straight line between a black bar and the picture.
+void testKeepsBarsStraight(const fs::path& folder) {
+    makeMarkedClips(folder, "gradients=s=540x960:r=30:d=5:c0=0x3050a0:c1=0xf0e0b0:x0=0:y0=300:x1=540:y1=900:speed=0.02:seed=5,"
+                            "drawbox=x=0:y=0:w=iw:h=288:c=black:t=fill", "12");
+    const fs::path plain = folder / "plain.mp4", marked = folder / "marked.mp4";
+    const VideoInfo info = readVideoInfo(marked);
+    const auto found = findWatermark(FrameSource::open(marked, info, info.frameTimes.size()));
+    check(found && std::abs(found->bars.top - 288) <= 1 && found->bars.bottom == 960, "the bar is found");
+    const CleanResult result = cleanReel(marked, {});
+    for (const char* const area : {"124:5:391:283", "124:6:391:288"}) {
+        const double before = difference(plain, marked, area), after = difference(plain, result.output, area);
+        check(before > 8 && after < 1.5, std::string("nothing crosses the line at ") + area + ": " + std::to_string(before) + " to " + std::to_string(after));
+    }
+}
+
 void testNeverOverwrites(const fs::path& folder) {
     const fs::path file = folder / "my brother's reel \"1\".mp4";  // awkward names must work too
     makeClip(file, TestClip());
@@ -434,7 +449,7 @@ void makeColour(const fs::path& file, const std::string& colour, const std::stri
     std::vector<std::string> command = {"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i",
                                         "color=" + colour + ":s=" + size + ":r=" + std::to_string(rate) + ":d=3"};
     if (sound) command.insert(command.end(), {"-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3"});
-    command.insert(command.end(), {"-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", ffmpegPath(file)});
+    command.insert(command.end(), {"-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-colorspace", "bt709", "-c:v", "libx264", "-c:a", "aac", ffmpegPath(file)});
     if (run(command).exitCode != 0) throw std::runtime_error("ffmpeg could not draw " + file.string());
 }
 
@@ -449,7 +464,7 @@ void testExport(const fs::path& folder) {
     const fs::path joined = folder / "joined.mp4";
     double last = 0;
     bool forwards = true;
-    exportVideo(clips, joined, [&](double done) {
+    exportVideo({clips}, joined, [&](double done) {
         forwards = forwards && done >= last;
         last = done;
         return true;
@@ -477,18 +492,67 @@ void testExport(const fs::path& folder) {
     check(colours == std::string(30, 'r') + std::string(45, 'b') + std::string(21, 'g') + std::string(15, 'r'),
           "every cut is at exactly the right frame: " + colours);
 
-    checkFails([&] { exportVideo(clips, joined); }, "exporting over an existing file");
+    checkFails([&] { exportVideo({clips}, joined); }, "exporting over an existing file");
     checkFails([&] { exportVideo({}, folder / "none.mp4"); }, "exporting nothing");
-    checkFails([&] { exportVideo({{folder / "gone.mp4", 0, 1, Fit::Fill}}, folder / "none.mp4"); }, "a clip that is gone");
+    checkFails([&] { exportVideo({{{folder / "gone.mp4", 0, 1, Fit::Fill}}}, folder / "none.mp4"); }, "a clip that is gone");
     const auto files = [&] { return std::distance(fs::directory_iterator(folder), fs::directory_iterator()); };
     const auto before = files();
     bool stopped = false;
     try {
-        exportVideo(clips, folder / "stopped.mp4", [](double done) { return done < 0.3; });
+        exportVideo({clips}, folder / "stopped.mp4", [](double done) { return done < 0.3; });
     } catch (const Cancelled&) {
         stopped = true;
     }
     check(stopped && files() == before, "stopping leaves nothing behind");
+}
+
+// How loud a video is in each tenth of a second, from 0 to 1.
+std::vector<double> loudnessOf(const fs::path& file) {
+    const std::string sound = run({"ffmpeg", "-v", "error", "-i", ffmpegPath(file), "-map", "0:a:0", "-ac", "1", "-ar", "8000", "-f", "s16le", "-"}).output;
+    std::vector<double> loud;
+    for (size_t start = 0; start + 1600 <= sound.size(); start += 1600) {
+        double highest = 0;
+        for (size_t i = start; i < start + 1600; i += 2) {
+            highest = std::max(highest, std::abs(double(int16_t(uint8_t(sound[i]) | uint8_t(sound[i + 1]) << 8))) / 32768);
+        }
+        loud.push_back(highest);
+    }
+    return loud;
+}
+
+void testTextAndMusic(const fs::path& folder) {
+    makeColour(folder / "red.mp4", "red", "1080x1920", 30, true);
+    makeColour(folder / "blue.mp4", "blue", "1080x1920", 30, false);
+    const auto draw = [&](const std::string& input, const std::string& file) {
+        check(run({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", input, "-frames:v", "1", (folder / file).string()}).exitCode == 0, "drew " + file);
+    };
+    draw("color=white:s=200x100,format=rgba", "sign.png");
+    check(run({"ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "aevalsrc='0.5*sin(1000*2*PI*t)|0.5*sin(1000*2*PI*t)':s=44100:d=10", (folder / "song.wav").string()}).exitCode == 0, "made a song");
+
+    Composition video;
+    video.clips = {{folder / "red.mp4", 0, 2}, {folder / "blue.mp4", 0, 2}};
+    video.clips[0].volume = 0;
+    // The sign lies across the cut. The music starts after one second.
+    video.overlays = {{folder / "sign.png", 100, 300, 1, 2, 0.5, 0.5}};
+    video.music = {{folder / "song.wav", 3, 10, 1, 0.5, 1, 1}};
+    exportVideo(video, folder / "done.mp4");
+    check(readVideoInfo(folder / "done.mp4").frameTimes.size() == 120, "text and music do not change the length");
+
+    const std::string pixels = run({"ffmpeg", "-v", "error", "-i", (folder / "done.mp4").string(), "-vf", "crop=100:50:150:325,scale=1:1:flags=area",
+                                    "-pix_fmt", "rgb24", "-f", "rawvideo", "-"}).output;
+    const auto green = [&](int frame) { return int(uint8_t(pixels[size_t(frame) * 3 + 1])); };  // only the sign has any
+    check(green(29) < 20 && green(91) < 20, "the sign is not there before and after");
+    check(green(50) > 240 && green(59) > 240 && green(60) > 240 && green(70) > 240, "and stays across the cut");
+    check(std::abs(green(37) - 128) < 40 && std::abs(green(82) - 128) < 40, "it fades in and out: " + std::to_string(green(37)) + ", " + std::to_string(green(82)));
+    const std::string beside = run({"ffmpeg", "-v", "error", "-i", (folder / "done.mp4").string(), "-vf", "select=eq(n\\,50),crop=80:80:0:300,scale=1:1", "-frames:v", "1",
+                                    "-pix_fmt", "rgb24", "-f", "rawvideo", "-"}).output;
+    check(beside.size() == 3 && uint8_t(beside[1]) < 20, "beside the sign nothing changes");
+
+    const std::vector<double> loud = loudnessOf(folder / "done.mp4");
+    check(loud.size() >= 39 && loud[3] < 0.01 && loud[8] < 0.01, "a muted clip is silent");
+    check(loud[14] > 0.08 && loud[14] < 0.16, "the music fades in: " + std::to_string(loud[14]));
+    check(std::abs(loud[25] - 0.25) < 0.03, "the music has its volume: " + std::to_string(loud[25]));
+    check(loud[38] < 0.06, "the music fades out where the video ends: " + std::to_string(loud[38]));
 }
 
 void testClearErrors(const fs::path& folder) {
@@ -538,6 +602,7 @@ int main(int argc, char** argv) {
         {"brings-back-hidden-picture", testBringsBackHiddenPicture},
         {"leaves-no-ghost", testLeavesNoGhost},
         {"late-swap", testLateSwap},
+        {"keeps-bars-straight", testKeepsBarsStraight},
         {"never-overwrites", testNeverOverwrites},
         {"progress-and-cancel", testProgressAndCancel},
         {"marked-by-hand", testMarkedByHand},
@@ -545,6 +610,7 @@ int main(int argc, char** argv) {
         {"score", testScore},
         {"many-at-once", [&](const fs::path& folder) { testManyAtOnce(folder, storylab); }},
         {"export", testExport},
+        {"text-and-music", testTextAndMusic},
         {"clear-errors", testClearErrors},
         {"command", [&](const fs::path& folder) { testCommand(folder, storylab); }},
     };

@@ -18,6 +18,13 @@ struct Mask {
     std::vector<uint8_t> pixels;
 };
 
+// Black bars above and below a picture. They never move: the picture is in the
+// rows from "top" up to "bottom".
+struct Bars {
+    int top = 0, bottom = 1 << 30;
+    bool any(int height) const { return top > 0 || bottom < height; }
+};
+
 // A small picture of one plane.
 struct Patch {
     int width = 0, height = 0;

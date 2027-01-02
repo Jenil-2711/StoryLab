@@ -7,16 +7,16 @@ Exporter::~Exporter() {
     if (worker_.joinable()) worker_.join();
 }
 
-void Exporter::start(const std::vector<storylab::Clip>& clips, const QString& output) {
+void Exporter::start(const storylab::Composition& video, const QString& output, std::shared_ptr<QTemporaryDir> pictures) {
     if (busy_) return;
     if (worker_.joinable()) worker_.join();
     stop_ = false;
     busy_ = true;
-    worker_ = std::thread([this, clips, output] {
+    worker_ = std::thread([this, video, output, pictures] {
         QString problem;
         bool stopped = false;
         try {
-            storylab::exportVideo(clips, output.toStdString(), [this, shown = -1](double done) mutable {
+            storylab::exportVideo(video, output.toStdString(), [this, shown = -1](double done) mutable {
                 const int percent = int(done * 100);
                 if (percent != shown) {
                     shown = percent;

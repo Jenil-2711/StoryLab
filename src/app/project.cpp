@@ -9,6 +9,7 @@
 #include <QUuid>
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 namespace {
 
@@ -19,24 +20,38 @@ constexpr int kStepsBack = 200;
 
 }  // namespace
 
+bool ProjectClip::operator==(const ProjectClip& other) const {
+    const auto all = [](const ProjectClip& c) { return std::tie(c.reel, c.start, c.end, c.fit, c.muted, c.volume, c.fadeIn, c.fadeOut); };
+    return all(*this) == all(other);
+}
+
+bool ProjectMusic::operator==(const ProjectMusic& other) const {
+    const auto all = [](const ProjectMusic& m) { return std::tie(m.file, m.start, m.end, m.at, m.volume, m.fadeIn, m.fadeOut); };
+    return all(*this) == all(other);
+}
+
+bool Content::operator==(const Content& other) const {
+    return clips == other.clips && texts == other.texts && music == other.music && reelsVolume == other.reelsVolume;
+}
+
 double Edit::length() const {
     double total = 0;
-    for (const ProjectClip& clip : clips_) total += clip.length();
+    for (const ProjectClip& clip : now_.clips) total += clip.length();
     return total;
 }
 
 double Edit::startOf(int index) const {
     double start = 0;
-    for (int i = 0; i < index && i < clips_.size(); ++i) start += clips_[i].length();
+    for (int i = 0; i < index && i < now_.clips.size(); ++i) start += now_.clips[i].length();
     return start;
 }
 
 int Edit::at(double time, double* inside) const {
     double start = 0;
-    for (int i = 0; i < clips_.size(); ++i) {
-        const double length = clips_[i].length();
+    for (int i = 0; i < now_.clips.size(); ++i) {
+        const double length = now_.clips[i].length();
         // The last moment of the video belongs to the last clip.
-        if (time < start + length - 1e-6 || i + 1 == clips_.size()) {
+        if (time < start + length - 1e-6 || i + 1 == now_.clips.size()) {
             if (inside) *inside = std::clamp(time - start, 0.0, length);
             return i;
         }
@@ -46,10 +61,20 @@ int Edit::at(double time, double* inside) const {
 }
 
 void Edit::remember() {
-    undo_.append(clips_);
+    // Taking hold of something without changing it is not a step.
+    if (undo_.isEmpty() || !(undo_.last() == now_)) undo_.append(now_);
     if (undo_.size() > kStepsBack) undo_.removeFirst();
     redo_.clear();
 }
+
+void Edit::change(const std::function<void(Content&)>& how) {
+    remember();
+    how(now_);
+}
+
+void Edit::begin() { remember(); }
+
+void Edit::adjust(const std::function<void(Content&)>& how) { how(now_); }
 
 void Edit::insert(int index, const ProjectClip& clip) {
     ProjectClip whole = clip;
@@ -57,19 +82,19 @@ void Edit::insert(int index, const ProjectClip& clip) {
     whole.end = std::floor(clip.end * storylab::kExportRate + 1e-6) / storylab::kExportRate;
     if (whole.length() < kShortest - 1e-6) return;
     remember();
-    clips_.insert(std::clamp(index, 0, int(clips_.size())), whole);
+    now_.clips.insert(std::clamp(index, 0, int(now_.clips.size())), whole);
 }
 
 void Edit::remove(int index) {
-    if (index < 0 || index >= clips_.size()) return;
+    if (index < 0 || index >= now_.clips.size()) return;
     remember();
-    clips_.removeAt(index);
+    now_.clips.removeAt(index);
 }
 
 void Edit::move(int from, int to) {
-    if (from < 0 || from >= clips_.size() || to < 0 || to >= clips_.size() || from == to) return;
+    if (from < 0 || from >= now_.clips.size() || to < 0 || to >= now_.clips.size() || from == to) return;
     remember();
-    clips_.move(from, to);
+    now_.clips.move(from, to);
 }
 
 bool Edit::split(double time) {
@@ -77,26 +102,24 @@ bool Edit::split(double time) {
     const int index = at(time, &inside);
     if (index < 0) return false;
     inside = toFrame(inside);
-    if (inside < kShortest - 1e-6 || clips_[index].length() - inside < kShortest - 1e-6) return false;
+    if (inside < kShortest - 1e-6 || now_.clips[index].length() - inside < kShortest - 1e-6) return false;
     remember();
-    ProjectClip second = clips_[index];
+    ProjectClip second = now_.clips[index];
     second.start += inside;
-    clips_[index].end = second.start;
-    clips_.insert(index + 1, second);
+    now_.clips[index].end = second.start;
+    now_.clips.insert(index + 1, second);
     return true;
 }
 
 void Edit::setFit(int index, storylab::Fit fit) {
-    if (index < 0 || index >= clips_.size() || clips_[index].fit == fit) return;
+    if (index < 0 || index >= now_.clips.size() || now_.clips[index].fit == fit) return;
     remember();
-    clips_[index].fit = fit;
+    now_.clips[index].fit = fit;
 }
 
-void Edit::beginTrim() { remember(); }
-
 void Edit::trim(int index, double start, double end, double reelLength) {
-    if (index < 0 || index >= clips_.size()) return;
-    ProjectClip& clip = clips_[index];
+    if (index < 0 || index >= now_.clips.size()) return;
+    ProjectClip& clip = now_.clips[index];
     const double last = std::floor(reelLength * storylab::kExportRate + 1e-6) / storylab::kExportRate;
     // Only one end moves at a time, and it stops before it meets the other.
     if (start != clip.start) clip.start = toFrame(std::clamp(start, 0.0, std::max(0.0, clip.end - kShortest)));
@@ -104,15 +127,16 @@ void Edit::trim(int index, double start, double end, double reelLength) {
 }
 
 void Edit::undo() {
+    while (!undo_.isEmpty() && undo_.last() == now_) undo_.removeLast();
     if (undo_.isEmpty()) return;
-    redo_.append(clips_);
-    clips_ = undo_.takeLast();
+    redo_.append(now_);
+    now_ = undo_.takeLast();
 }
 
 void Edit::redo() {
     if (redo_.isEmpty()) return;
-    undo_.append(clips_);
-    clips_ = redo_.takeLast();
+    undo_.append(now_);
+    now_ = redo_.takeLast();
 }
 
 Projects::Projects(const QString& folder, QObject* parent) : QObject(parent), folder_(folder) {
@@ -151,11 +175,11 @@ void Projects::rename(const QString& id, const QString& name) {
     emit changed();
 }
 
-bool Projects::setClips(const QString& id, const QVector<ProjectClip>& clips) {
+bool Projects::setContent(const QString& id, const Content& content) {
     Project* const project = edit(id);
     if (!project) return false;
-    if (project->clips == clips) return true;
-    project->clips = clips;
+    if (project->content == content) return true;
+    project->content = content;
     project->changed = QDateTime::currentDateTime();
     const bool good = save(*project);
     sort();
@@ -173,7 +197,7 @@ void Projects::remove(const QString& id) {
 QStringList Projects::usedBy(const QString& reel) const {
     QStringList names;
     for (const Project& project : projects_) {
-        if (std::any_of(project.clips.begin(), project.clips.end(), [&](const ProjectClip& c) { return c.reel == reel; })) names << project.name;
+        if (std::any_of(project.content.clips.begin(), project.content.clips.end(), [&](const ProjectClip& c) { return c.reel == reel; })) names << project.name;
     }
     return names;
 }
@@ -192,23 +216,69 @@ void Projects::load() {
         project.changed = QDateTime::fromString(entry["changed"].toString(), Qt::ISODateWithMs);
         for (const QJsonValue& value : entry["clips"].toArray()) {
             const QJsonObject one = value.toObject();
-            const ProjectClip clip{one["reel"].toString(), one["start"].toDouble(), one["end"].toDouble(),
-                                   one["fill"].toBool() ? storylab::Fit::Fill : storylab::Fit::ShowAll};
-            if (clip.start >= 0 && clip.length() > 0) project.clips.append(clip);
+            ProjectClip clip;
+            clip.reel = one["reel"].toString();
+            clip.start = one["start"].toDouble();
+            clip.end = one["end"].toDouble();
+            clip.fit = one["fill"].toBool() ? storylab::Fit::Fill : storylab::Fit::ShowAll;
+            clip.muted = one["muted"].toBool();
+            clip.volume = std::clamp(one["volume"].toDouble(1), 0.0, 1.0);
+            clip.fadeIn = std::max(0.0, one["fadeIn"].toDouble());
+            clip.fadeOut = std::max(0.0, one["fadeOut"].toDouble());
+            if (clip.start >= 0 && clip.length() > 0) project.content.clips.append(clip);
         }
+        for (const QJsonValue& value : entry["texts"].toArray()) {
+            const QJsonObject one = value.toObject();
+            TextItem text;
+            text.words = one["words"].toString();
+            text.at = std::max(0.0, one["at"].toDouble());
+            text.length = std::max(Edit::kShortest, one["length"].toDouble(3));
+            text.x = one["x"].toDouble(0.5);
+            text.y = one["y"].toDouble(0.5);
+            text.size = one["size"].toInt(90);
+            text.font = one["font"].toString();
+            text.bold = one["bold"].toBool(true);
+            text.italic = one["italic"].toBool();
+            text.colour = QColor(one["colour"].toString("#ffffff"));
+            text.outline = std::clamp(one["outline"].toInt(), 0, 60);
+            text.back = one.contains("back") ? QColor(one["back"].toString()) : QColor();
+            text.fadeIn = std::max(0.0, one["fadeIn"].toDouble());
+            text.fadeOut = std::max(0.0, one["fadeOut"].toDouble());
+            project.content.texts.append(text);
+        }
+        for (const QJsonValue& value : entry["music"].toArray()) {
+            const QJsonObject one = value.toObject();
+            const ProjectMusic music{one["file"].toString(), one["start"].toDouble(), one["end"].toDouble(), std::max(0.0, one["at"].toDouble()),
+                                     std::clamp(one["volume"].toDouble(1), 0.0, 1.0), std::max(0.0, one["fadeIn"].toDouble()), std::max(0.0, one["fadeOut"].toDouble())};
+            if (music.start >= 0 && music.length() > 0) project.content.music.append(music);
+        }
+        project.content.reelsVolume = std::clamp(entry["reelsVolume"].toDouble(1), 0.0, 1.0);
         projects_.append(project);
     }
     sort();
 }
 
 bool Projects::save(const Project& project) const {
-    QJsonArray clips;
-    for (const ProjectClip& clip : project.clips) {
-        clips.append(QJsonObject{{"reel", clip.reel}, {"start", clip.start}, {"end", clip.end}, {"fill", clip.fit == storylab::Fit::Fill}});
+    QJsonArray clips, texts, music;
+    for (const ProjectClip& clip : project.content.clips) {
+        clips.append(QJsonObject{{"reel", clip.reel}, {"start", clip.start}, {"end", clip.end}, {"fill", clip.fit == storylab::Fit::Fill},
+                                 {"muted", clip.muted}, {"volume", clip.volume}, {"fadeIn", clip.fadeIn}, {"fadeOut", clip.fadeOut}});
+    }
+    for (const TextItem& text : project.content.texts) {
+        QJsonObject one{{"words", text.words}, {"at", text.at}, {"length", text.length}, {"x", text.x}, {"y", text.y}, {"size", text.size},
+                        {"font", text.font}, {"bold", text.bold}, {"italic", text.italic}, {"colour", text.colour.name()}, {"outline", text.outline},
+                        {"fadeIn", text.fadeIn}, {"fadeOut", text.fadeOut}};
+        if (text.back.isValid()) one["back"] = text.back.name();
+        texts.append(one);
+    }
+    for (const ProjectMusic& one : project.content.music) {
+        music.append(QJsonObject{{"file", one.file}, {"start", one.start}, {"end", one.end}, {"at", one.at}, {"volume", one.volume},
+                                 {"fadeIn", one.fadeIn}, {"fadeOut", one.fadeOut}});
     }
     // The old file stays until the new one is complete.
     QSaveFile file(folder_ + "/" + project.id + ".json");
     if (!file.open(QIODevice::WriteOnly)) return false;
-    file.write(QJsonDocument(QJsonObject{{"name", project.name}, {"changed", project.changed.toString(Qt::ISODateWithMs)}, {"clips", clips}}).toJson());
+    file.write(QJsonDocument(QJsonObject{{"name", project.name}, {"changed", project.changed.toString(Qt::ISODateWithMs)}, {"clips", clips}, {"texts", texts}, {"music", music},
+                                        {"reelsVolume", project.content.reelsVolume}}).toJson());
     return file.commit();
 }

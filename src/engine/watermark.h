@@ -32,6 +32,7 @@ struct Watermark {
     std::vector<WatermarkSpot> spots;
     std::vector<uint8_t> spotAtFrame;  // which spot is in use at each frame
     std::vector<size_t> switches;      // frames where it changes sides
+    Bars bars;
     bool hasSongName = false;          // only ever shown before the first switch
 };
 

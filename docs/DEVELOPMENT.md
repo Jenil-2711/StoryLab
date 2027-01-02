@@ -44,7 +44,7 @@ src/
     fill.cpp            fills gaps in a picture from what is around them
     score.cpp           measures how well a reel was cleaned
     parallel.h          shares work between the processor's cores
-    export.cpp          joins clips into one video
+    export.cpp          makes one video out of clips, texts and music
     save.cpp            gives a file its real name only when it is complete
     frames.cpp          reads a video as plain pictures
     video_info.cpp      reads length, size, frame rate and sound
@@ -57,7 +57,10 @@ src/
     editor_page.cpp     the screen for one reel, with Quick Clean and Download
     project_page.cpp    the screen for making a video out of clips
     project.cpp         the clips of a project, undo and redo, and saving
-    clip_timeline.cpp   the clips in a row, to trim, move and split
+    clip_timeline.cpp   texts, clips and music in rows, to trim, move and split
+    text_art.cpp        draws the texts, for the preview and for the export
+    sounds.cpp          sound waves, and finding the beat
+    dial.cpp            a slider with a name and a value
     stage.cpp           shows a project and plays from one clip to the next
     exporter.cpp        exports in the background
     player.cpp          plays the original and the clean reel

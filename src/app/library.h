@@ -4,6 +4,7 @@
 #include <QImage>
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVector>
 #include <vector>
 
@@ -35,6 +36,8 @@ struct Choices {
     storylab::Method method = storylab::Method::Rebuild;
     QString downloadFolder;
     bool welcomed = false;  // the welcome page was seen
+    bool snapToBeat = true;
+    QStringList songs;      // music that was added, newest first
 };
 
 // Remembers the reels between visits. It keeps the clean copies and small

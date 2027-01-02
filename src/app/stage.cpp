@@ -2,6 +2,7 @@
 
 #include <QAudioDevice>
 #include <QMediaDevices>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QUrl>
 #include <QVideoFrame>
@@ -57,6 +58,7 @@ bool goesOn(const storylab::Clip& first, const storylab::Clip& second) {
 
 Stage::Stage(QWidget* parent) : QWidget(parent) {
     setMinimumSize(120, 200);
+    setMouseTracking(true);
     for (int i = 0; i < 2; ++i) {
         Slot& slot = slots_[i];
         slot.player = new QMediaPlayer(this);
@@ -118,6 +120,14 @@ double Stage::startOf(int index) const {
 double Stage::length() const { return startOf(int(clips_.size())); }
 
 void Stage::setClips(const QVector<storylab::Clip>& clips) {
+    const auto sameFilm = [](const storylab::Clip& a, const storylab::Clip& b) { return a.file == b.file && a.start == b.start && a.end == b.end; };
+    if (!clips.isEmpty() && clips.size() == clips_.size() && std::equal(clips.begin(), clips.end(), clips_.begin(), sameFilm)) {
+        clips_ = clips;
+        if (index_ >= 0) fit_ = clips_[index_].fit;
+        setLoudness();
+        update();
+        return;
+    }
     stop();
     clips_ = clips;
     for (Slot& slot : slots_) slot.clip = -1;
@@ -183,6 +193,7 @@ void Stage::show(int index, double inside) {
     load(slots_[active_], clip, clip.start + inside);
     slots_[active_].clip = index;
     slots_[active_].sound->setMuted(false);
+    setLoudness();
     update();
 }
 
@@ -200,6 +211,14 @@ void Stage::seek(double seconds) {
     // At the very end, show the last picture instead of nothing.
     inside = std::clamp(inside, 0.0, std::max(0.0, clips_[index].end - clips_[index].start - 1.0 / storylab::kExportRate));
     show(index, inside);
+    // Get the songs ready, so that they start together with the picture.
+    for (Song& song : songs_) {
+        const double into = position_ - song.music.at;
+        if (into >= 0 && into < song.music.end - song.music.start) {
+            song.player->pause();
+            song.player->setPosition(qint64((song.music.start + into) * 1000));
+        }
+    }
     emit positionChanged(position_);
     if (wasPlaying) togglePlay();
 }
@@ -244,6 +263,7 @@ void Stage::togglePlay() {
     slots_[active_].player->play();
     prepareNext();
     timer_.start();
+    followSongs();
     emit playingChanged(true);
 }
 
@@ -257,6 +277,7 @@ void Stage::stop() {
         early_ = false;
     }
     slots_[active_].player->pause();
+    stopSongs();
     emit playingChanged(false);
 }
 
@@ -280,6 +301,8 @@ void Stage::follow() {
         // The player can report a slightly older time at first.
         position_ = std::max(position_, startOf(index_) + std::clamp(now - clips_[index_].start, 0.0, clips_[index_].end - clips_[index_].start));
         startNextEarly(clips_[index_].end - now);
+        setLoudness();
+        followSongs();
         emit positionChanged(position_);
         return;
     }
@@ -316,15 +339,239 @@ void Stage::follow() {
         early_ = false;
     }
     prepareNext();
+    setLoudness();
+    followSongs();
     update();
     emit positionChanged(position_);
+}
+
+// ---------------------------------------------------------------- sound
+
+// The same volume and fades as in the finished video.
+void Stage::setLoudness() {
+    if (index_ < 0) return;
+    const storylab::Clip& clip = clips_[index_];
+    const double into = position_ - startOf(index_);
+    slots_[active_].sound->setVolume(float(std::clamp(clip.volume * storylab::fadeAt(into, clip.end - clip.start, clip.fadeIn, clip.fadeOut), 0.0, 1.0)));
+}
+
+void Stage::setMusic(const QVector<storylab::Music>& music) {
+    while (songs_.size() > music.size()) {
+        songs_.last().player->deleteLater();
+        songs_.last().sound->deleteLater();
+        songs_.removeLast();
+    }
+    while (songs_.size() < music.size()) {
+        Song song;
+        song.player = new QMediaPlayer(this);
+        song.sound = new QAudioOutput(this);
+        if (!QMediaDevices::defaultAudioOutput().isNull()) song.player->setAudioOutput(song.sound);
+        songs_ << song;
+    }
+    for (int i = 0; i < music.size(); ++i) {
+        Song& song = songs_[i];
+        song.music = music[i];
+        const QUrl url = QUrl::fromLocalFile(QString::fromStdString(music[i].file.string()));
+        if (song.player->source() != url) song.player->setSource(url);
+        song.checked.invalidate();
+    }
+    if (playing_) followSongs();
+}
+
+// Starts and stops the songs at their moments, and keeps them in step.
+void Stage::followSongs() {
+    for (Song& song : songs_) {
+        const double into = position_ - song.music.at, lasts = std::min(song.music.end - song.music.start, length() - song.music.at);
+        if (into < 0 || into >= lasts) {
+            if (song.running) song.player->pause();
+            song.running = false;
+            continue;
+        }
+        song.sound->setVolume(float(std::clamp(song.music.volume * storylab::fadeAt(into, lasts, song.music.fadeIn, song.music.fadeOut), 0.0, 1.0)));
+        const double wanted = song.music.start + into;
+        const bool ready = song.player->duration() > 0;
+        if (!song.running) {
+            if (!ready) continue;
+            if (std::abs(song.player->position() / 1000.0 - wanted) > 0.05) song.player->setPosition(qint64(wanted * 1000));
+            song.player->play();
+            song.running = true;
+            song.checked.start();
+        } else if (!song.checked.isValid() || song.checked.elapsed() > 700) {
+            // Players say where they are only now and then, so small differences mean nothing.
+            if (std::abs(song.player->position() / 1000.0 - wanted) > 0.25) song.player->setPosition(qint64(wanted * 1000));
+            song.checked.start();
+        }
+    }
+}
+
+void Stage::stopSongs() {
+    for (Song& song : songs_) {
+        song.player->pause();
+        song.running = false;
+    }
+}
+
+// ---------------------------------------------------------------- texts
+
+void Stage::setTexts(const QVector<TextItem>& texts) {
+    texts_.resize(texts.size());
+    for (int i = 0; i < texts.size(); ++i) {
+        Art& art = texts_[i];
+        // When only its place or time is another, the picture can stay.
+        TextItem same = texts[i];
+        same.at = art.text.at;
+        same.length = art.text.length;
+        same.fadeIn = art.text.fadeIn;
+        same.fadeOut = art.text.fadeOut;
+        if (art.picture.isNull() || !(same == art.text)) art.picture = text_art::draw(texts[i], &art.area);
+        art.text = texts[i];
+    }
+    if (chosen_ >= texts_.size()) chosen_ = -1;
+    update();
+}
+
+void Stage::chooseText(int index) {
+    chosen_ = index >= 0 && index < texts_.size() ? index : -1;
+    update();
+}
+
+QRectF Stage::frame() const {
+    const QSizeF size = QSizeF(storylab::kExportWidth, storylab::kExportHeight).scaled(this->size(), Qt::KeepAspectRatio);
+    return {(width() - size.width()) / 2, (height() - size.height()) / 2, size.width(), size.height()};
+}
+
+QRectF Stage::textArea(int index) const {
+    const QRectF all = frame();
+    const double scale = all.width() / storylab::kExportWidth;
+    const QRectF& area = texts_[index].area;
+    return {all.x() + area.x() * scale, all.y() + area.y() * scale, area.width() * scale, area.height() * scale};
+}
+
+// A little outside of the words, and never so small that the corners touch.
+QRectF Stage::handles() const {
+    QRectF area = textArea(chosen_).adjusted(-5, -3, 5, 3);
+    const double wider = std::max(0.0, 44 - area.width()) / 2, higher = std::max(0.0, 26 - area.height()) / 2;
+    return area.adjusted(-wider, -higher, wider, higher);
+}
+
+int Stage::textAt(const QPointF& point) const {
+    for (int i = int(texts_.size()) - 1; i >= 0; --i) {
+        const double into = position_ - texts_[i].text.at;
+        if (into >= 0 && into < texts_[i].text.length && textArea(i).adjusted(-4, -4, 4, 4).contains(point)) return i;
+    }
+    return -1;
+}
+
+int Stage::cornerAt(const QPointF& point) const {
+    if (chosen_ < 0) return -1;
+    const double into = position_ - texts_[chosen_].text.at;
+    if (into < 0 || into >= texts_[chosen_].text.length) return -1;
+    const QRectF area = handles();
+    const QPointF corners[] = {area.topLeft(), area.topRight(), area.bottomRight(), area.bottomLeft()};
+    for (int i = 0; i < 4; ++i) {
+        if (QLineF(corners[i], point).length() < 9) return i;
+    }
+    return -1;
+}
+
+void Stage::paintTexts(QPainter& p, const QRectF& all) {
+    for (int i = 0; i < texts_.size(); ++i) {
+        const TextItem& text = texts_[i].text;
+        const double into = position_ - text.at;
+        if (into < 0 || into >= text.length) continue;
+        double there = storylab::fadeAt(into, text.length, text.fadeIn, text.fadeOut);
+        // One that is being worked on never fades away completely.
+        if (i == chosen_ && !playing_) there = std::max(there, 0.35);
+        p.setOpacity(there);
+        p.drawImage(textArea(i), texts_[i].picture);
+    }
+    p.setOpacity(1);
+    if (chosen_ < 0 || playing_) return;
+    const double into = position_ - texts_[chosen_].text.at;
+    if (into < 0 || into >= texts_[chosen_].text.length) return;
+    if (doing_ == Doing::Moving) {
+        p.setPen(QPen(theme::kAccent, 1.5));
+        if (centredX_) p.drawLine(QPointF(all.center().x(), all.top()), QPointF(all.center().x(), all.bottom()));
+        if (centredY_) p.drawLine(QPointF(all.left(), all.center().y()), QPointF(all.right(), all.center().y()));
+    }
+    p.setClipping(false);
+    const QRectF area = handles();
+    p.setPen(QPen(Qt::white, 1.5));
+    p.setBrush(Qt::NoBrush);
+    p.drawRoundedRect(area, 3, 3);
+    p.setPen(QPen(QColor(0, 0, 0, 90), 1));
+    p.setBrush(Qt::white);
+    for (const QPointF& corner : {area.topLeft(), area.topRight(), area.bottomLeft(), area.bottomRight()}) p.drawEllipse(corner, 4.5, 4.5);
+}
+
+void Stage::mousePressEvent(QMouseEvent* event) {
+    if (event->button() != Qt::LeftButton) return;
+    pressed_ = event->position();
+    grabbed_ = false;
+    doing_ = Doing::Nothing;
+    if (!playing_ && cornerAt(pressed_) >= 0) {
+        doing_ = Doing::Sizing;
+    } else if (const int text = textAt(pressed_); text >= 0) {
+        if (playing_) pause();
+        if (text != chosen_) {
+            chosen_ = text;
+            emit textChosen(text);
+        }
+        doing_ = Doing::Moving;
+    } else if (chosen_ >= 0) {
+        chosen_ = -1;
+        emit textChosen(-1);
+    } else {
+        togglePlay();
+    }
+    if (doing_ != Doing::Nothing) held_ = texts_[chosen_].text;
+    update();
+}
+
+void Stage::mouseMoveEvent(QMouseEvent* event) {
+    const QPointF point = event->position();
+    if (doing_ == Doing::Nothing) {
+        const int corner = playing_ ? -1 : cornerAt(point);
+        setCursor(corner >= 0 ? (corner % 2 ? Qt::SizeBDiagCursor : Qt::SizeFDiagCursor) : textAt(point) >= 0 ? Qt::SizeAllCursor : Qt::ArrowCursor);
+        return;
+    }
+    if (!grabbed_) {
+        if ((point - pressed_).manhattanLength() < 4) return;
+        grabbed_ = true;
+        emit textGrabbed();
+    }
+    const QRectF all = frame();
+    if (doing_ == Doing::Moving) {
+        double x = held_.x + (point.x() - pressed_.x()) / all.width(), y = held_.y + (point.y() - pressed_.y()) / all.height();
+        // It likes the middle.
+        centredX_ = std::abs(x - 0.5) < 0.015;
+        centredY_ = std::abs(y - 0.5) < 0.01;
+        if (centredX_) x = 0.5;
+        if (centredY_) y = 0.5;
+        emit textMoved(chosen_, std::clamp(x, 0.0, 1.0), std::clamp(y, 0.0, 1.0));
+    } else {
+        const QPointF middle(all.x() + held_.x * all.width(), all.y() + held_.y * all.height());
+        const double before = std::max(8.0, QLineF(middle, pressed_).length());
+        emit textSized(chosen_, std::clamp(int(std::lround(held_.size * QLineF(middle, point).length() / before)), 20, 400));
+    }
+}
+
+void Stage::mouseReleaseEvent(QMouseEvent*) {
+    const bool did = grabbed_;
+    doing_ = Doing::Nothing;
+    grabbed_ = centredX_ = centredY_ = false;
+    if (did) emit textReleased();
+    update();
+}
+
+void Stage::mouseDoubleClickEvent(QMouseEvent* event) {
+    if (const int text = textAt(event->position()); text >= 0) emit textEditWanted(text);
 }
 
 void Stage::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHints(QPainter::SmoothPixmapTransform | QPainter::Antialiasing);
-    const QSizeF size = QSizeF(storylab::kExportWidth, storylab::kExportHeight).scaled(this->size(), Qt::KeepAspectRatio);
-    const QRectF frame((width() - size.width()) / 2, (height() - size.height()) / 2, size.width(), size.height());
+    const QRectF frame = this->frame();
     p.fillRect(frame, Qt::black);
     if (shown_.isNull()) {
         p.setPen(theme::kQuiet);
@@ -339,6 +586,7 @@ void Stage::paintEvent(QPaintEvent*) {
     const QRectF whole = placed(Qt::KeepAspectRatio);
     if (fit_ == storylab::Fit::Fill) {
         p.drawImage(placed(Qt::KeepAspectRatioByExpanding), shown_);
+        paintTexts(p, frame);
         return;
     }
     if (whole.width() < frame.width() - 1 || whole.height() < frame.height() - 1) {
@@ -346,4 +594,5 @@ void Stage::paintEvent(QPaintEvent*) {
         p.fillRect(frame, QColor(0, 0, 0, 22));
     }
     p.drawImage(whole, shown_);
+    paintTexts(p, frame);
 }

@@ -9,6 +9,7 @@
 #include <QVideoSink>
 #include <QWidget>
 
+#include "app/text_art.h"
 #include "engine/export.h"
 
 // Shows a project as the finished video will look, and plays from one clip to
@@ -19,7 +20,12 @@ class Stage : public QWidget {
 public:
     explicit Stage(QWidget* parent = nullptr);
 
+    // If only the sound or the shape of clips is different, it goes on playing.
     void setClips(const QVector<storylab::Clip>& clips);
+    void setTexts(const QVector<TextItem>& texts);
+    void setMusic(const QVector<storylab::Music>& music);
+    void chooseText(int index);  // -1: none
+    QRectF textArea(int index) const;  // where a text is, in this widget
     void close() { setClips({}); }
 
     double position() const { return position_; }
@@ -38,10 +44,19 @@ public:
 signals:
     void positionChanged(double seconds);
     void playingChanged(bool playing);
+    void textChosen(int index);
+    void textEditWanted(int index);
+    void textGrabbed();  // someone begins to move it or change its size
+    void textMoved(int index, double x, double y);
+    void textSized(int index, int size);
+    void textReleased();
 
 protected:
     void paintEvent(QPaintEvent*) override;
-    void mousePressEvent(QMouseEvent*) override { togglePlay(); }
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void mouseDoubleClickEvent(QMouseEvent*) override;
 
 private:
     struct Slot {
@@ -54,6 +69,30 @@ private:
         double seen = -1;      // the time of the latest picture, in seconds; -1: not known
         QElapsedTimer since;   // since that picture arrived
     };
+
+    // A song, with a player of its own.
+    struct Song {
+        storylab::Music music;
+        QMediaPlayer* player = nullptr;
+        QAudioOutput* sound = nullptr;
+        bool running = false;
+        QElapsedTimer checked;
+    };
+    struct Art {
+        TextItem text;
+        QImage picture;
+        QRectF area;  // in the finished video
+    };
+    enum class Doing { Nothing, Moving, Sizing };
+
+    QRectF handles() const;  // the frame around the chosen text
+    QRectF frame() const;  // where the finished video is in this widget
+    int textAt(const QPointF& point) const;
+    int cornerAt(const QPointF& point) const;
+    void followSongs();
+    void stopSongs();
+    void setLoudness();
+    void paintTexts(QPainter& p, const QRectF& frame);
 
     static double clock(const Slot& slot);
     void load(Slot& slot, const storylab::Clip& clip, double second);
@@ -78,4 +117,12 @@ private:
     QTimer timer_;
     QImage shown_;
     storylab::Fit fit_ = storylab::Fit::ShowAll;
+
+    QVector<Art> texts_;
+    QVector<Song> songs_;
+    int chosen_ = -1;
+    Doing doing_ = Doing::Nothing;
+    bool grabbed_ = false, centredX_ = false, centredY_ = false;
+    QPointF pressed_;
+    TextItem held_;
 };

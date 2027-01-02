@@ -16,6 +16,7 @@
 #include "app/exporter.h"
 #include "app/home_page.h"
 #include "app/project_page.h"
+#include "app/sounds.h"
 #include "app/theme.h"
 #include "app/welcome_page.h"
 #include "engine/process.h"
@@ -168,8 +169,12 @@ void MainWindow::downloadAll(const QString& folder) {
 }
 
 void MainWindow::addReels(const QStringList& files) {
-    QStringList videos, problems, added;
+    QStringList videos, problems, added, songs;
     for (const QString& file : files) {
+        if (sounds::isSongName(file)) {
+            songs << file;
+            continue;
+        }
         if (!QFileInfo(file).isDir()) {
             videos << file;
             continue;
@@ -181,6 +186,10 @@ void MainWindow::addReels(const QStringList& files) {
         } catch (const storylab::Error& problem) {
             problems << QString::fromStdString(problem.what());
         }
+    }
+    if (!songs.isEmpty()) {
+        project_->addSongs(songs);
+        if (pages_->currentWidget() != project_) problems << "The music is added. You can use it in a project, behind Music.";
     }
     QApplication::setOverrideCursor(Qt::WaitCursor);
     for (const QString& video : videos) {
@@ -202,7 +211,7 @@ void MainWindow::addReels(const QStringList& files) {
         goHome();
         home_->showReels();
     }
-    if (!problems.isEmpty()) QMessageBox::warning(this, "Some files could not be added", problems.join("\n\n"));
+    if (!problems.isEmpty()) QMessageBox::warning(this, "Adding files", problems.join("\n\n"));
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
