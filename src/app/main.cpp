@@ -25,6 +25,7 @@ int main(int argc, char** argv) {
     QApplication::setWindowIcon(QIcon(theme::logo(256)));
 
     MainWindow window(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/reels");
+    if (!window.library().choices().welcomed) window.showWelcome();
     window.show();
     try {
         storylab::run({"ffmpeg", "-version"});

@@ -206,6 +206,11 @@ HomePage::HomePage(Library* library, Queue* queue, Projects* projects, QWidget* 
     side->addSpacing(26);
     side->addWidget(reels);
     side->addStretch();
+    auto* welcome = new QPushButton("Welcome page");
+    welcome->setObjectName("without");
+    welcome->setFocusPolicy(Qt::TabFocus);
+    connect(welcome, &QPushButton::clicked, this, &HomePage::showWelcome);
+    side->addWidget(welcome);
     side->addWidget(version);
     row->addWidget(sidebar);
 

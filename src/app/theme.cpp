@@ -245,6 +245,8 @@ QString styleSheet() {
         #action { background: transparent; padding: 6px 10px; }
         #action:hover { background: %raised; }
         #action:disabled { color: #50535c; }
+        #without { background: transparent; color: #d8d3ea; font-size: 15px; padding: 8px 14px; }
+        #without:hover { color: #ffffff; background: #ffffff14; }
         #round { background: %accent; border-radius: 12px; padding: 0; }
         #round:hover { background: #3d8cff; }
         #name { background: transparent; border: 1px solid transparent; border-radius: 6px; font-size: 15px; font-weight: 600; padding: 4px 8px; }

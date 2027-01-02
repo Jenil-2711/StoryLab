@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(storylab VERSION 0.6.0 LANGUAGES CXX)
+project(storylab VERSION 0.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,11 +51,14 @@ if(Qt6_FOUND)
     src/app/project.cpp src/app/project.h
     src/app/project_page.cpp src/app/project_page.h
     src/app/queue.cpp src/app/queue.h
+    src/app/room.cpp src/app/room.h
     src/app/stage.cpp src/app/stage.h
     src/app/theme.cpp
     src/app/timeline.cpp src/app/timeline.h
+    src/app/welcome_page.cpp src/app/welcome_page.h
+    assets/welcome.qrc
   )
-  set_target_properties(storylab_window PROPERTIES AUTOMOC ON)
+  set_target_properties(storylab_window PROPERTIES AUTOMOC ON AUTORCC ON)
   target_compile_options(storylab_window PRIVATE -Wall -Wextra)
   target_link_libraries(storylab_window PUBLIC storylab_engine Qt6::Widgets Qt6::Multimedia)
 

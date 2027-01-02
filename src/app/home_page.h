@@ -27,6 +27,7 @@ signals:
     void chooseReels();
     void openReel(const QString& id);
     void createProject();
+    void showWelcome();
     void openProject(const QString& id);
     void removeProject(const QString& id);
     void removeReel(const QString& id);

@@ -5,7 +5,7 @@
 <p align="center"><b>For Mac and Linux · Free and open source · Everything stays on your computer</b></p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/version-0.6.0-6f9a63" alt="Version 0.6.0">
+<img src="https://img.shields.io/badge/version-0.7.0-6f9a63" alt="Version 0.7.0">
 <img src="https://img.shields.io/badge/C%2B%2B-17-d9874a" alt="C++17">
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-c9a94f" alt="MIT license"></a>
 </p>
