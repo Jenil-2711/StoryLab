@@ -2,6 +2,11 @@
 
 All notable changes are listed here, newest first. The longer story of each change, including bugs and what was learned, is in [`docs/progress/`](docs/progress/).
 
+## [0.8.1] - 2027-01-02
+
+### Changed
+- The person on the welcome page looks real now: hair made of fine strands, glasses, and a hoodie that hangs in folds. They are also sharp instead of blurred.
+
 ## [0.8.0] - 2027-01-02
 
 ### Added

@@ -20,3 +20,4 @@ Newest entry last. What comes next is in [ROADMAP.md](ROADMAP.md).
 | 10 | [The timeline](10-the-timeline.md) | Feature |
 | 11 | [The welcome page](11-the-welcome-page.md) | Feature |
 | 12 | [Text, music and sound](12-text-music-and-sound.md) | Feature |
+| 13 | [A real person at the desk](13-a-real-person-at-the-desk.md) | Improvement |

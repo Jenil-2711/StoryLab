@@ -21,7 +21,7 @@ constexpr double kWidth = 1280, kHeight = 800;
 const QRectF kRoomArea(-14, -14, 1308, 828);
 // The corners of the monitor and the ring on the headphones, in that layout.
 const QPointF kCorners[4] = {{67.8, 218.6}, {503.0, 216.6}, {505.1, 451.9}, {77.6, 472.1}};
-const QPointF kRing(517, 320);
+const QPointF kRing(537, 308);
 
 // The screen on the monitor has its own size.
 constexpr int kScreenW = 1200, kScreenH = 675;
